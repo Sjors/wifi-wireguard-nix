@@ -53,12 +53,37 @@ let
     up=0
     failures=0
     captive_logged=0
+    last_check_at=0
+    last_direct_failure=0
+    last_tunnel_failure=0
+    last_direct_recovery=0
+    last_tunnel_recovery=0
 
     ${import ../../lib/cleanup.nix { inherit pkgs; }}
 
     network_diagnostics() {
-      local actual_interface field
-      log "diagnostics: tunnel_up=$up failures=$failures/$failure_threshold wifi_profile_id=$(wifi_profile_id)"
+      local reason="$1" actual_interface field now previous
+      now="$(/bin/date +%s)"
+      case "$reason" in
+        direct-failed) previous=$last_direct_failure ;;
+        tunnel-failed) previous=$last_tunnel_failure ;;
+        direct-recovered) previous=$last_direct_recovery ;;
+        tunnel-recovered) previous=$last_tunnel_recovery ;;
+        *) return 0 ;;
+      esac
+      # Separate budgets preserve the post-teardown and recovery snapshots.
+      # Retry during prolonged outages, but bound log volume when flapping.
+      if [ "$previous" -ne 0 ] && [ "$now" -ge "$previous" ] && [ "$((now - previous))" -lt 300 ]; then
+        return 0
+      fi
+      case "$reason" in
+        direct-failed) last_direct_failure=$now ;;
+        tunnel-failed) last_tunnel_failure=$now ;;
+        direct-recovered) last_direct_recovery=$now ;;
+        tunnel-recovered) last_tunnel_recovery=$now ;;
+      esac
+      log "diagnostics: reason=$reason tunnel_up=$up failures=$failures/$failure_threshold wifi_profile_id=$(wifi_profile_id)"
+      log_command 'underlying network' ${pkgs.python3}/bin/python3 ${../../lib/network_diagnostics.py} --interface "$wifi_interface"
       log_command 'IPv4 default route' /sbin/route -n get -inet default
       log_command 'IPv6 default route' /sbin/route -n get -inet6 default
       /usr/sbin/scutil --dns 2>&1 | ${pkgs.gawk}/bin/awk '
@@ -152,6 +177,7 @@ let
         fi
       elif [ "$failures" -gt 0 ] || [ "$captive_logged" -eq 1 ]; then
         log "$context probe recovered: curl_exit=$rc $metrics"
+        network_diagnostics "$context-recovered"
       fi
       ${pkgs.coreutils}/bin/rm -rf "$probe_dir"
       [ "$matched" = yes ]
@@ -261,6 +287,18 @@ let
       write_status down stopped "$(wifi_profile_id)"
     }
 
+    check_loop_gap() {
+      local now elapsed
+      now="$(/bin/date +%s)"
+      if [ "$last_check_at" -ne 0 ]; then
+        elapsed=$((now - last_check_at))
+        if [ "$elapsed" -gt "$((check_interval + probe_max_time + 15 + 60))" ]; then
+          log "supervisor check gap: elapsed=''${elapsed}s expected_delay=''${check_interval}s; possible sleep or scheduling delay"
+        fi
+      fi
+      last_check_at=$now
+    }
+
     pause_loop() {
       # A foreground sleep defers bash's TERM trap until sleep finishes.
       sleep "$check_interval" &
@@ -283,6 +321,7 @@ let
     write_status down starting "$(wifi_profile_id)"
 
     while true; do
+      check_loop_gap
       profile_id="$(wifi_profile_id)"
       if excluded_profile_id="$(excluded_wifi_profile_id "$profile_id")"; then
         log "current Wi-Fi profile \"$excluded_profile_id\" is excluded; leaving $interface down"
@@ -300,8 +339,8 @@ let
         else
           failures=$((failures + 1))
           log "tunnel probe failures=$failures/$failure_threshold"
+          network_diagnostics tunnel-failed
           if [ "$failures" -ge "$failure_threshold" ]; then
-            network_diagnostics
             log "tunnel health probe failed; leaving $interface down until direct connectivity recovers"
             write_status down captive "$profile_id"
             bring_down
@@ -321,8 +360,8 @@ let
           bring_up || log "failed to bring $interface up; will retry"
         else
           write_status down captive "$profile_id"
+          network_diagnostics direct-failed
           if [ "$captive_logged" -eq 0 ]; then
-            network_diagnostics
             log "direct network appears captive or offline; waiting before re-enabling $interface"
             captive_logged=1
           fi

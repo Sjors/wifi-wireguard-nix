@@ -82,6 +82,8 @@
             cp ${./test_clat_routes.py} "$out/tests/test_clat_routes.py"
             cp ${./test_shutdown.py} "$out/tests/test_shutdown.py"
             cp ${./test_status.py} "$out/tests/test_status.py"
+            cp ${./test_diagnostics.py} "$out/tests/test_diagnostics.py"
+            cp ${../lib/network_diagnostics.py} "$out/lib/network_diagnostics.py"
             cp ${../lib/clat_routes.py} "$out/lib/clat_routes.py"
           '';
         in
@@ -100,6 +102,7 @@
               python3 ${testSource}/tests/test_clat_routes.py
               python3 ${testSource}/tests/test_shutdown.py ${daemon} ${stop}
               python3 ${testSource}/tests/test_status.py ${plugin} ${daemon}
+              python3 ${testSource}/tests/test_diagnostics.py ${daemon}
             '';
           };
         }

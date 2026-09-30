@@ -274,13 +274,28 @@ HTTP status, local/remote IPs, DNS/connect/response timings, and redirect
 count. Recovery is logged after failures; routine successful probes stay
 quiet.
 
-Before a health-triggered disconnect, and on the first failed direct probe,
-the daemon records default routes, DNS resolvers, and the tunnel's MTU, peer
-endpoints, latest handshake timestamps, and transfer counters when its
-interface mapping exists. Tunnel teardown and DNS reset errors are also
-logged. These diagnostics do not change the probe or reconnect policy.
+On failed probes and recovery, the daemon records a network snapshot. Each
+event type (direct/tunnel, failure/recovery) is limited to one snapshot per
+five minutes; prolonged failures get another snapshot after that interval.
+Snapshots include default routes, effective DNS, and the tunnel's MTU, peer
+endpoints, handshake timestamps, and transfer counters when available.
+
+For the configured `wifiInterface`, snapshots also include link status, IP
+addresses, interface-scoped gateways, and DHCP state and lease times. Wi-Fi
+mode, signal strength, and channel are included when `wdutil info` provides
+them. Missing information and command timeouts are logged explicitly; each
+new diagnostic command has a three-second timeout. These fields help
+distinguish a disconnected Wi-Fi link from address acquisition or tunnel
+failures. Raw DHCP packets, SSIDs, BSSIDs, and unrelated radio details are
+omitted from these snapshots.
+
+A gap between checks exceeding the check interval, probe timeout, and a
+15-second snapshot allowance by more than 60 seconds logs a possible sleep
+or scheduling delay. This is a timing clue, not proof that the laptop slept.
+Tunnel teardown and DNS reset errors are also logged.
+These diagnostics do not change the probe criteria or reconnect policy.
 Response bodies and WireGuard private/preshared keys are not included; logs
-do contain network addresses and public peer keys.
+do contain network addresses, Wi-Fi profile IDs, and public peer keys.
 
 A manual disable is preserved across rebuilds. Re-enable explicitly when
 ready to reproduce a failure, then inspect the timestamped failures before
@@ -294,10 +309,11 @@ Run all checks from this repository's root on macOS with Nix flakes enabled:
 nix run ./tests --no-update-lock-file
 ```
 
-This runs `deadnix`, `actionlint`, and three regression suites covering CLAT
-route ownership and refresh, shutdown and DNS cleanup, and SwiftBar status
-and disabled startup. Nix generates a generic `wg0` daemon, stop helper, and
-SwiftBar plugin from the real modules. Networking commands are mocked: the
+This runs `deadnix`, `actionlint`, and four regression suites covering CLAT
+route ownership and refresh, shutdown and DNS cleanup, SwiftBar status and
+disabled startup, and diagnostic filtering and transitions. Nix generates a
+generic `wg0` daemon, stop helper, and SwiftBar plugin from the real modules.
+Networking commands are mocked: the
 checks need no root access, never activate a Darwin configuration, and never
 create a real tunnel. They do not test live VPN connectivity.
 
