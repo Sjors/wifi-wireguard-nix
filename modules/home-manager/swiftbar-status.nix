@@ -13,11 +13,22 @@ let
     types
     ;
 
+  stopWireguard = import ../../lib/stop.nix {
+    inherit pkgs lib;
+    inherit (cfg)
+      interface
+      configPath
+      statusFile
+      logPath
+      launchdLabel
+      resetDnsOnDown
+      ;
+  };
+
   rootControlScript = pkgs.writeShellScript "wifi-wireguard-swiftbar-root-control" ''
     set -eu
 
     action="''${1:-}"
-    config_path=${lib.escapeShellArg cfg.configPath}
     status_file=${lib.escapeShellArg cfg.statusFile}
     interface=${lib.escapeShellArg cfg.interface}
     launchd_label=${lib.escapeShellArg cfg.launchdLabel}
@@ -41,10 +52,7 @@ let
     }
 
     disable_wireguard() {
-      /bin/launchctl disable "system/$launchd_label"
-      /bin/launchctl bootout "system/$launchd_label" >/dev/null 2>&1 || true
-      ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path" >/dev/null 2>&1 || true
-      write_status down disabled
+      ${stopWireguard}
     }
 
     enable_wireguard() {
@@ -135,6 +143,12 @@ in
       type = types.str;
       default = "Library/Application Support/SwiftBar/Plugins/wireguard.30s.sh";
       description = "Home-relative path where the SwiftBar plugin should be installed.";
+    };
+
+    resetDnsOnDown = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Clear remaining tunnel DNS after disabling; match services.wifiWireguard.resetDnsOnDown.";
     };
 
     enableSystemControl = mkOption {

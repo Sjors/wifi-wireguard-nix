@@ -18,6 +18,18 @@ let
       cfg.excludedWifiProfileIds;
   disabledStateFile = "/var/run/wireguard-${cfg.interface}.launchd-disabled-before-activation";
 
+  stopWireguard = import ../../lib/stop.nix {
+    inherit pkgs lib;
+    inherit (cfg)
+      interface
+      configPath
+      statusFile
+      logPath
+      launchdLabel
+      resetDnsOnDown
+      ;
+  };
+
   wireguardDaemon = pkgs.writeShellScript "wireguard-daemon-${cfg.interface}" ''
     set -eu
 
@@ -34,29 +46,7 @@ let
     failures=0
     captive_logged=0
 
-    log() {
-      printf '[%s] wireguard: %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
-    }
-
-    log_lines() {
-      local label="$1" line
-      while IFS= read -r line || [ -n "$line" ]; do
-        log "$label: $line"
-      done
-    }
-
-    log_command() {
-      local label="$1" output rc=0
-      shift
-      output="$("$@" 2>&1)" || rc=$?
-      if [ -n "$output" ]; then
-        printf '%s\n' "$output" | log_lines "$label"
-      fi
-      if [ "$rc" -ne 0 ]; then
-        log "$label: exit=$rc"
-      fi
-      return 0
-    }
+    ${import ../../lib/cleanup.nix { inherit pkgs; }}
 
     network_diagnostics() {
       local actual_interface field
@@ -202,75 +192,6 @@ let
       return 1
     }
 
-    wireguard_dns_servers() {
-      ${pkgs.gawk}/bin/awk '
-        BEGIN { interface_section = 0 }
-        /^[[:space:]]*\[/ { interface_section = 0 }
-        /^[[:space:]]*\[Interface\][[:space:]]*$/ { interface_section = 1 }
-        interface_section && /^[[:space:]]*DNS[[:space:]]*=/ {
-          sub(/^[^=]*=[[:space:]]*/, "")
-          sub(/[[:space:]]*(#.*)?$/, "")
-          gsub(/[[:space:]]*,[[:space:]]*/, " ")
-          for (i = 1; i <= NF; i++) {
-            if ($i ~ /^([0-9.]+|.*:.*)$/) {
-              print $i
-            }
-          }
-        }
-      ' "$config_path" 2>/dev/null | /usr/bin/sort -u
-    }
-
-    service_uses_wireguard_dns() {
-      service="$1"
-      configured_dns="$(wireguard_dns_servers)"
-      if [ -z "$configured_dns" ]; then
-        return 1
-      fi
-
-      current_dns="$(/usr/sbin/networksetup -getdnsservers "$service" 2>/dev/null || true)"
-      if [ -z "$current_dns" ]; then
-        return 1
-      fi
-
-      while IFS= read -r dns_server; do
-        if [ -n "$dns_server" ] && printf '%s\n' "$configured_dns" | /usr/bin/grep -Fxq "$dns_server"; then
-          return 0
-        fi
-      done <<DNS_EOF
-    $current_dns
-    DNS_EOF
-
-      return 1
-    }
-
-    reset_dns_service() {
-      service="$1"
-      if [ -z "$service" ]; then
-        return 0
-      fi
-
-      log "resetting DNS on $service to DHCP-provided defaults"
-      log_command "reset DNS on $service" /usr/sbin/networksetup -setdnsservers "$service" Empty
-      log_command "reset search domains on $service" /usr/sbin/networksetup -setsearchdomains "$service" Empty
-    }
-
-    reset_wireguard_dns() {
-      while IFS= read -r service; do
-        [ -n "$service" ] || continue
-        case "$service" in
-          "An asterisk "*"denotes that a network service is disabled." | \**)
-            continue
-            ;;
-        esac
-
-        if service_uses_wireguard_dns "$service"; then
-          reset_dns_service "$service"
-        fi
-      done <<SERVICES_EOF
-    $(/usr/sbin/networksetup -listallnetworkservices 2>/dev/null || true)
-    SERVICES_EOF
-    }
-
     ensure_fallback_dns() {
     ${lib.optionalString cfg.resetDnsOnDown ''
       service="$(primary_network_service || true)"
@@ -325,11 +246,22 @@ let
     }
 
     cleanup() {
-      write_status down stopped "$(wifi_profile_id)"
+      # Signals must terminate the loop; cleanup runs exactly once on EXIT.
+      trap - EXIT
+      trap "" INT TERM
+      log "supervisor stopping"
       bring_down
+      write_status down stopped "$(wifi_profile_id)"
     }
 
-    trap cleanup INT TERM EXIT
+    pause_loop() {
+      # A foreground sleep defers bash's TERM trap until sleep finishes.
+      sleep "$check_interval" &
+      wait $! || true
+    }
+
+    trap cleanup EXIT
+    trap 'exit 0' INT TERM
     log "supervisor starting: check_interval=''${check_interval}s probe_timeout=''${probe_max_time}s failure_threshold=$failure_threshold"
     write_status down starting "$(wifi_profile_id)"
 
@@ -339,7 +271,7 @@ let
         log "current Wi-Fi profile \"$excluded_profile_id\" is excluded; leaving $interface down"
         write_status down excluded_ssid "$profile_id"
         bring_down
-        sleep "$check_interval"
+        pause_loop
         continue
       fi
 
@@ -379,7 +311,7 @@ let
         fi
       fi
 
-      sleep "$check_interval"
+      pause_loop
     done
   '';
 in
@@ -511,9 +443,7 @@ in
       lib.mkAfter ''
         if [ -e ${disabledStateFile} ]; then
           printf '%s\n' "wireguard: preserving manual launchd disable for ${cfg.launchdLabel}"
-          /bin/launchctl disable system/${cfg.launchdLabel}
-          /bin/launchctl bootout system/${cfg.launchdLabel} >/dev/null 2>&1 || true
-          ${pkgs.wireguard-tools}/bin/wg-quick down ${cfg.configPath} >/dev/null 2>&1 || true
+          ${stopWireguard}
           /bin/rm -f ${disabledStateFile}
         fi
       ''

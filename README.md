@@ -80,6 +80,14 @@ Useful options:
 
 The plugin reads the status file written by the Darwin daemon and checks the live WireGuard and launchd state. When `enableSystemControl` is true, it shows Enable/Disable actions that call `sudo`.
 
+Disable waits for the supervisor to exit before performing a final tunnel DNS
+cleanup and writing the disabled status. This also repairs leftover tunnel DNS
+when the interface has already disappeared (including after reboot). Only network
+services whose configured DNS contains a resolver from the tunnel config are
+reset. The daemon, menu, and rebuild cleanup share this implementation. If you
+set `services.wifiWireguard.resetDnsOnDown = false`, also set
+`programs.wifiWireguardStatus.resetDnsOnDown = false`.
+
 ## Finding Wi-Fi ProfileIDs
 
 On macOS the daemon compares ProfileIDs, not SSIDs. One way to inspect the current Wi-Fi ProfileID is:
@@ -134,3 +142,17 @@ addresses and public peer keys.
 
 A manual disable is preserved across rebuilds. Re-enable explicitly when ready
 to reproduce a failure, then inspect the timestamped failures before teardown.
+
+## Shutdown regression checks
+
+After building a consuming Darwin configuration, run:
+
+```sh
+python3 tests/test_shutdown.py /nix/store/...-wireguard-daemon-wg0 /nix/store/...-wireguard-stop-wg0
+```
+
+Use the daemon path from `config.launchd.daemons.wireguard-<interface>.command`
+and the stop script referenced in `config.system.activationScripts.postActivation.text`.
+The tests mock networking commands and verify prompt TERM handling, cleanup after
+interface loss, preservation of unrelated DNS, and waiting for a late daemon exit
+before writing the final disabled status. They do not require root or change networking.
