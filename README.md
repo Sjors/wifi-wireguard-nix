@@ -21,11 +21,15 @@ It also does not include any Wi-Fi ProfileIDs by default. You provide the networ
 
 ## nix-darwin Usage
 
+Add this fragment to an existing nix-darwin flake. It assumes you already declare
+the `nixpkgs` and `nix-darwin` inputs and configure your host platform, users, and
+state version. Merge the module entries into your existing configuration.
+
 ```nix
 {
   inputs.wifi-wireguard-nix.url = "github:Sjors/wifi-wireguard-nix";
 
-  outputs = { nix-darwin, nixpkgs, wifi-wireguard-nix, ... }: {
+  outputs = { nix-darwin, wifi-wireguard-nix, ... }: {
     darwinConfigurations.my-mac = nix-darwin.lib.darwinSystem {
       modules = [
         wifi-wireguard-nix.darwinModules.wifi-wireguard
@@ -35,10 +39,8 @@ It also does not include any Wi-Fi ProfileIDs by default. You provide the networ
             interface = "wg0";
             configPath = "/etc/wireguard/wg0.conf";
 
-            # Use the ProfileID values from macOS, not SSID names.
-            excludedWifiProfileIds = [
-              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            ];
+            # Add your macOS ProfileIDs here, not SSID names.
+            excludedWifiProfileIds = [ ];
           };
         }
       ];
@@ -47,21 +49,53 @@ It also does not include any Wi-Fi ProfileIDs by default. You provide the networ
 }
 ```
 
-Useful options:
+Before activation, provision the existing `wg-quick` configuration at `configPath`
+with root ownership and mode `0600`. Keep its contents out of Nix expressions and
+the Nix store. The module installs the WireGuard tools and, by default, creates
+`/etc/wireguard` with mode `0700`; it does not create the configuration file.
+The logical `interface` should match the configuration filename (`wg0.conf` here);
+macOS assigns the actual tunnel a separate `utun` name.
 
-- `services.wifiWireguard.interface`
-- `services.wifiWireguard.configPath`
-- `services.wifiWireguard.wifiInterface`
-- `services.wifiWireguard.excludedWifiProfileIds`
-- `services.wifiWireguard.launchdLabel`
-- `services.wifiWireguard.statusFile`
-- `services.wifiWireguard.logPath`
-- `services.wifiWireguard.probe.url`
-- `services.wifiWireguard.probe.expectedText`
-- `services.wifiWireguard.checkInterval`
-- `services.wifiWireguard.failureThreshold`
-- `services.wifiWireguard.resetDnsOnDown`
-- `services.wifiWireguard.preserveManualDisable`
+All options below are under `services.wifiWireguard`. Paths containing
+`<interface>` follow the configured logical name.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `enable` | `false` | Enable the system-wide supervisor. |
+| `interface` | `"wg0"` | Logical tunnel name. |
+| `configPath` | `"/etc/wireguard/<interface>.conf"` | Existing `wg-quick` configuration. |
+| `wifiInterface` | `"en0"` | Interface checked for Wi-Fi exclusions. |
+| `excludedWifiProfileIds` | `[ ]` | Wi-Fi profiles where the tunnel stays down. |
+| `launchdLabel` | `"local.wireguard.<interface>"` | System LaunchDaemon label. |
+| `statusFile` | `"/var/run/wireguard-<interface>.status"` | Shared daemon status. |
+| `logPath` | `"/var/log/wireguard-<interface>.log"` | Shared diagnostic log. |
+| `probe.url` | `"http://captive.apple.com/hotspot-detect.html"` | Connectivity probe URL. |
+| `probe.expectedText` | `"Success"` | Required text in the probe response. |
+| `probe.maxTime` | `15` | Probe timeout in seconds. |
+| `checkInterval` | `30` | Delay in seconds between loop iterations. |
+| `failureThreshold` | `2` | Consecutive tunnel probe failures before teardown. |
+| `resetDnsOnDown` | `true` | Reset services using tunnel DNS to automatic DNS. |
+| `manageConfigDirectory` | `true` | Create `/etc/wireguard` with root-only permissions. |
+| `preserveManualDisable` | `true` | Keep a manually disabled service off across rebuilds. |
+
+## Connection policy
+
+The supervisor keeps the tunnel down on excluded Wi-Fi profiles. Otherwise, it
+checks direct connectivity before bringing the tunnel up, using the probe URL
+and expected response text above. A failed direct probe leaves it waiting for
+connectivity or captive portal login.
+
+While the tunnel is up, the same probe follows the active routing configuration.
+With the defaults, the first failed probe marks the connection degraded and two
+consecutive failures bring it down. The supervisor then waits for a successful direct probe
+before reconnecting. Each loop sleeps for `checkInterval` after its work, so
+probe and setup time add to the interval. A manual disable prevents these retries.
+
+**This is not a kill switch.** Ordinary network access remains possible while the
+tunnel is down, including during startup, on excluded networks, and after a
+failed tunnel health check. The probe tests access to its URL; with split routing,
+that URL may be reachable outside the VPN. Peer routes come from your WireGuard
+configuration.
 
 ## IPv6-only hotspots (CLAT/NAT64)
 
@@ -81,15 +115,26 @@ Existing matching manual routes are used without taking ownership, and conflicti
 host routes are left untouched with an error in the log. Failed operations are
 logged and retried; network transitions can therefore take a check interval.
 
-Run the unprivileged mocked routing tests with:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clat_routes.py
-```
-
 ## Home Manager SwiftBar Usage
 
+For Home Manager integrated into nix-darwin, include its Darwin module and pass
+the flake input to your Home Manager modules. Declare your `home-manager` input
+alongside the other inputs and add it to the `outputs` function arguments above.
+Then add these entries to the Darwin `modules` list:
+
 ```nix
+home-manager.darwinModules.home-manager
+{
+  home-manager.extraSpecialArgs = { inherit wifi-wireguard-nix; };
+  home-manager.users.example = import ./home.nix;
+}
+```
+
+Replace `example` with an existing macOS user. In that user's `home.nix`, merge
+the following with their existing Home Manager settings:
+
+```nix
+{ wifi-wireguard-nix, ... }:
 {
   imports = [ wifi-wireguard-nix.homeManagerModules.swiftbar-status ];
 
@@ -101,6 +146,28 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clat_routes.py
   };
 }
 ```
+
+For standalone Home Manager, pass the same input through
+`home-manager.lib.homeManagerConfiguration`'s `extraSpecialArgs` instead.
+Launch SwiftBar and select `~/Library/Application Support/SwiftBar/Plugins` as
+its plugin directory, or set `pluginPath` to a file in your existing directory.
+The module installs the plugin; it does not configure SwiftBar's preferences.
+
+The Darwin and Home Manager options are configured independently. Match
+`interface`, `configPath`, `launchdLabel`, `statusFile`, `logPath`, and
+`resetDnsOnDown` between them. Matching `interface` is enough for paths and labels
+that retain their defaults. Each user can install the plugin, but all control the
+same system-wide tunnel.
+
+Additional options under `programs.wifiWireguardStatus`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `enable` | `false` | Install the status plugin. |
+| `installSwiftBar` | `false` | Add SwiftBar to the Home Manager profile. |
+| `enableSystemControl` | `true` | Show Enable/Disable actions; the user needs sudo access. |
+| `pluginPath` | `"Library/Application Support/SwiftBar/Plugins/wireguard.30s.sh"` | Plugin file relative to the user's home; the default refreshes every 30 seconds. |
+| `launchdPlist` | `"/Library/LaunchDaemons/<launchdLabel>.plist"` | Plist used to bootstrap the service on enable. |
 
 The plugin reads the status file written by the Darwin daemon and checks this tunnel's mapped interface and launchd state. Starting and disabled states are never promoted to connected merely because an interface exists. Rebuilds preserving a manual disable suppress tunnel startup until activation finishes. When `enableSystemControl` is true, it shows Enable/Disable actions that call `sudo`.
 
@@ -121,25 +188,47 @@ sudo sh -c "printf 'show State:/Network/Interface/en0/AirPort\n' | /usr/sbin/scu
 ```
 
 Look for the `ProfileID` field and put that value in `excludedWifiProfileIds`.
+Replace `en0` in the command if you configured a different `wifiInterface`.
 
 ## Manual Control
 
-Disable and keep disabled across rebuilds:
+Use the SwiftBar **Disable WireGuard** and **Enable WireGuard** actions for normal
+operation. Disable invokes the shared stop helper, which waits for the supervisor,
+cleans up owned CLAT routes and leftover tunnel DNS, and writes the disabled
+status. With `preserveManualDisable = true` (the default), it stays disabled across
+rebuilds.
+
+For terminal-only operation, use the same generated stop helper. With
+`preserveManualDisable` enabled, find its absolute store path in the activation
+script of your built configuration. Run this from your consuming flake's root,
+replacing `my-mac` with your Darwin configuration name:
 
 ```sh
-sudo launchctl disable system/local.wireguard.wg0
-sudo launchctl bootout system/local.wireguard.wg0
-sudo wg-quick down /etc/wireguard/wg0.conf
+nix eval --raw .#darwinConfigurations.my-mac.config.system.activationScripts.postActivation.text
 ```
 
-Enable again:
+Locate the line ending in `-wireguard-stop-wg0` and run that absolute path with
+`sudo`. For example, the following is a template: replace `REPLACE_WITH_HASH` with
+the hash from that output, and use the helper from your current built configuration.
+
+```sh
+sudo /nix/store/REPLACE_WITH_HASH-wireguard-stop-wg0
+```
+
+Using just `launchctl bootout` and `wg-quick down` skips the helper's final cleanup,
+which is needed when the tunnel interface has already disappeared.
+
+To enable again after the helper has unloaded the service:
 
 ```sh
 sudo launchctl enable system/local.wireguard.wg0
+sudo launchctl bootstrap system /Library/LaunchDaemons/local.wireguard.wg0.plist
 sudo launchctl kickstart -k system/local.wireguard.wg0
 ```
 
-Adjust the label and config path for your `interface` if you do not use `wg0`.
+The bootstrap step loads the job removed during disable. If it is already loaded,
+skip that step; `sudo launchctl print system/local.wireguard.wg0` shows whether it
+is loaded. Adjust the label, plist path, and helper name for your configuration.
 
 ## Troubleshooting
 
@@ -170,32 +259,23 @@ addresses and public peer keys.
 A manual disable is preserved across rebuilds. Re-enable explicitly when ready
 to reproduce a failure, then inspect the timestamped failures before teardown.
 
-## Shutdown regression checks
+## Testing and continuous integration
 
-After building a consuming Darwin configuration, run:
-
-```sh
-python3 tests/test_shutdown.py /nix/store/...-wireguard-daemon-wg0 /nix/store/...-wireguard-stop-wg0
-```
-
-Use the daemon path from `config.launchd.daemons.wireguard-<interface>.command`
-and the stop script referenced in `config.system.activationScripts.postActivation.text`.
-The tests mock networking commands and verify prompt TERM handling, cleanup after
-interface loss, preservation of unrelated DNS, and waiting for a late daemon exit
-before writing the final disabled status. They do not require root or change networking.
-
-## Continuous integration
-
-GitHub Actions runs all three regression suites on a native macOS runner for
-pushes and pull requests. Nix generates a generic `wg0` daemon, stop helper, and
-SwiftBar plugin from the real modules. The job also runs `deadnix` and
-`actionlint`. It never activates a Darwin configuration or creates a real tunnel.
-
-Run the same job locally from this repository's root on macOS:
+Run all checks from this repository's root on macOS with Nix flakes enabled:
 
 ```sh
 nix run ./tests --no-update-lock-file
 ```
+
+This runs `deadnix`, `actionlint`, and three regression suites covering CLAT route
+ownership and refresh, shutdown and DNS cleanup, and SwiftBar status and disabled
+startup. Nix generates a generic `wg0` daemon, stop helper, and SwiftBar plugin
+from the real modules. Networking commands are mocked: the checks need no root
+access, never activate a Darwin configuration, and never create a real tunnel.
+They do not test live VPN connectivity.
+
+GitHub Actions runs the same command on a native ARM64 macOS runner for pushes
+and pull requests. The test flake also supports local Intel macOS runs.
 
 The separate test flake pins nixpkgs, nix-darwin, and Home Manager in
 `tests/flake.lock`; the public module flake remains dependency-free. CI caches
@@ -206,3 +286,26 @@ a cache hit. Update the test dependencies explicitly with:
 ```sh
 nix flake update --flake ./tests
 ```
+
+### Advanced: individual regression suites
+
+The routing suite can run directly with Python 3 from the repository root:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clat_routes.py
+```
+
+To test scripts generated by a consuming configuration, build that configuration
+first, then supply the script paths to the other suites:
+
+```sh
+python3 tests/test_shutdown.py /nix/store/...-wireguard-daemon-wg0 /nix/store/...-wireguard-stop-wg0
+python3 tests/test_status.py /path/to/generated-wireguard-plugin.sh /nix/store/...-wireguard-daemon-wg0
+```
+
+These paths are placeholders. Use the daemon from
+`config.launchd.daemons.wireguard-<interface>.command`, the stop helper referenced
+in `config.system.activationScripts.postActivation.text` when manual-disable
+preservation is enabled, and the installed plugin at the Home Manager
+`programs.wifiWireguardStatus.pluginPath`. Use a generic `wg0` configuration
+matching the test fixtures; the main test command builds this automatically.
