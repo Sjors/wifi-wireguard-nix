@@ -18,6 +18,14 @@ let
       cfg.excludedWifiProfileIds;
   disabledStateFile = "/var/run/wireguard-${cfg.interface}.launchd-disabled-before-activation";
 
+  wireguardGo = pkgs.writeShellScript "wireguard-go-logged-${cfg.interface}" ''
+    # Without explicit LOG_LEVEL, wireguard-go daemonizes with /dev/null logs.
+    # Use a file, not wg-quick's captured stdout pipe: the background process
+    # would otherwise keep that pipe open and prevent bring_up from returning.
+    export LOG_LEVEL=error
+    exec ${pkgs.wireguard-go}/bin/wireguard-go "$@" >> ${lib.escapeShellArg cfg.logPath} 2>&1
+  '';
+
   stopWireguard = import ../../lib/stop.nix {
     inherit pkgs lib;
     inherit (cfg)
@@ -223,7 +231,7 @@ let
 
     bring_up() {
       rc=0
-      output="$(${pkgs.wireguard-tools}/bin/wg-quick up "$config_path" 2>&1)" || rc=$?
+      output="$(WG_QUICK_USERSPACE_IMPLEMENTATION=${wireguardGo} ${pkgs.wireguard-tools}/bin/wg-quick up "$config_path" 2>&1)" || rc=$?
       printf '%s\n' "$output" | log_lines 'wg-quick up'
       log "wg-quick up: exit=$rc"
 

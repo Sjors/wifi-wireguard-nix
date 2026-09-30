@@ -127,6 +127,9 @@ For example, a local user can follow the `wg0` tunnel with:
 tail -f /var/log/wireguard-wg0.log
 ```
 
+The background `wireguard-go` process also writes its runtime errors to this log,
+including failures to send packets or read the tunnel device.
+
 Supervisor messages include UTC timestamps. Failed probes distinguish direct
 connectivity from tunnel connectivity and record curl's exit code and error,
 HTTP status, local/remote IPs, DNS/connect/response timings, and redirect count.
