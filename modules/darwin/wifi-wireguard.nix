@@ -6,6 +6,7 @@
 }:
 let
   cfg = config.services.wifiWireguard;
+  profileSettings = import ../../lib/profiles.nix { inherit lib cfg; };
   inherit (lib)
     mkEnableOption
     mkIf
@@ -35,6 +36,8 @@ let
       logPath
       launchdLabel
       resetDnsOnDown
+      profiles
+      selectionFile
       ;
   };
 
@@ -58,6 +61,16 @@ let
     last_tunnel_failure=0
     last_direct_recovery=0
     last_tunnel_recovery=0
+
+    ${import ../../lib/select-profile.nix {
+      inherit lib;
+      inherit (cfg)
+        interface
+        configPath
+        profiles
+        selectionFile
+        ;
+    }}
 
     ${import ../../lib/cleanup.nix { inherit pkgs; }}
 
@@ -141,6 +154,7 @@ let
     state=$state
     reason=$reason
     interface=$interface
+    profile=$selected_profile
     actual_interface=$mapped_interface
     wifi_profile_id=$wifi_profile_id
     last_handshake=$last_handshake
@@ -373,7 +387,7 @@ let
   '';
 in
 {
-  options.services.wifiWireguard = {
+  options.services.wifiWireguard = profileSettings.options // {
     enable = mkEnableOption "a Wi-Fi aware WireGuard launchd daemon for macOS";
 
     interface = mkOption {
@@ -475,6 +489,8 @@ in
   };
 
   config = mkIf cfg.enable {
+    assertions = profileSettings.assertions;
+
     environment.systemPackages = [
       pkgs.wireguard-go
       pkgs.wireguard-tools
@@ -496,15 +512,20 @@ in
       ''
     );
 
-    system.activationScripts.postActivation.text = mkIf cfg.preserveManualDisable (
-      lib.mkAfter ''
-        if [ -e ${disabledStateFile} ]; then
-          printf '%s\n' "wireguard: preserving manual launchd disable for ${cfg.launchdLabel}"
-          ${stopWireguard}
-          /bin/rm -f ${disabledStateFile}
-        fi
-      ''
-    );
+    system.activationScripts.postActivation.text = lib.mkMerge [
+      (lib.mkBefore ''
+        install -d -m 0700 -o root -g wheel ${lib.escapeShellArg (builtins.dirOf cfg.selectionFile)}
+      '')
+      (mkIf cfg.preserveManualDisable (
+        lib.mkAfter ''
+          if [ -e ${disabledStateFile} ]; then
+            printf '%s\n' "wireguard: preserving manual launchd disable for ${cfg.launchdLabel}"
+            ${stopWireguard}
+            /bin/rm -f ${disabledStateFile}
+          fi
+        ''
+      ))
+    ];
 
     launchd.daemons."wireguard-${cfg.interface}" = {
       command = wireguardDaemon;

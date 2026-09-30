@@ -7,6 +7,8 @@
   logPath,
   launchdLabel,
   resetDnsOnDown,
+  profiles ? { },
+  selectionFile ? "/var/db/wifi-wireguard-${interface}/profile",
 }:
 pkgs.writeShellScript "wireguard-stop-${interface}" ''
   set -eu
@@ -15,6 +17,16 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
   interface=${lib.escapeShellArg interface}
   launchd_label=${lib.escapeShellArg launchdLabel}
   exec >> ${lib.escapeShellArg logPath} 2>&1
+
+  ${import ./select-profile.nix {
+    inherit
+      lib
+      interface
+      configPath
+      profiles
+      selectionFile
+      ;
+  }}
 
   ${import ./cleanup.nix { inherit pkgs; }}
 
@@ -41,6 +53,10 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
 
   if [ -f "/var/run/wireguard/$interface.name" ]; then
     log_command 'wg-quick down' ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path"
+    if [ -f "/var/run/wireguard/$interface.name" ]; then
+      log "manual disable: interface mapping remains; cleanup incomplete"
+      exit 1
+    fi
   fi
   clat_routes cleanup
   ${lib.optionalString resetDnsOnDown ''
@@ -49,12 +65,18 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
     reset_wireguard_dns
   ''}
 
+  if [ "$logged_command_failed" -ne 0 ]; then
+    log "manual disable: cleanup command failed; refusing to start another profile"
+    exit 1
+  fi
+
   umask 022
   tmp_file="$(${pkgs.coreutils}/bin/mktemp "$status_file.XXXXXX")"
   cat > "$tmp_file" <<STATUS_EOF
   state=down
   reason=disabled
   interface=$interface
+  profile=$selected_profile
   wifi_profile_id=
   last_handshake=0
   updated_at=$(/bin/date +%s)

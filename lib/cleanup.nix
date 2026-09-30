@@ -1,5 +1,7 @@
 { pkgs }:
 ''
+  logged_command_failed=0
+
   log() {
     printf '[%s] wireguard: %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
   }
@@ -20,6 +22,7 @@
     fi
     if [ "$rc" -ne 0 ]; then
       log "$label: exit=$rc"
+      logged_command_failed=1
     fi
     return 0
   }

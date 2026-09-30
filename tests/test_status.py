@@ -31,7 +31,7 @@ exit 0
 ''')
     source = re.sub(r'^\s*status_file=.*$', 'status_file=' + shlex.quote(str(status)), plugin, flags=re.M)
     source = source.replace('/var/run/wireguard/$interface.name', str(mapping))
-    source = source.replace('/var/run/wireguard-$interface.launchd-disabled-before-activation', str(marker))
+    source = source.replace('/var/run/wireguard-$manager_interface.launchd-disabled-before-activation', str(marker))
     source = re.sub(r'^\s*launchd_label=.*$', 'launchd_label=local.wireguard.wg0', source, flags=re.M)
     source = source.replace('/sbin/ifconfig', ifconfig).replace('/bin/launchctl', launchctl)
     # No query to any other live WireGuard interface is permitted.
@@ -60,7 +60,7 @@ exit 0
         assert f'State: {expected[0]}\nReason: {expected[1]}\n' in result.stdout, result.stdout
         if rebuilding:
             assert 'Rebuild in progress' in result.stdout
-            assert 'Enable WireGuard' not in result.stdout
+            assert 'param1=select' not in result.stdout
         print('PASS:', name)
 
     # Exercise the real early-exit branch while replacing network/status functions.

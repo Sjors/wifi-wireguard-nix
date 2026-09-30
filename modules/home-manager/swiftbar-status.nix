@@ -6,6 +6,7 @@
 }:
 let
   cfg = config.programs.wifiWireguardStatus;
+  profileSettings = import ../../lib/profiles.nix { inherit lib cfg; };
   inherit (lib)
     mkEnableOption
     mkIf
@@ -22,6 +23,8 @@ let
       logPath
       launchdLabel
       resetDnsOnDown
+      profiles
+      selectionFile
       ;
   };
 
@@ -29,10 +32,34 @@ let
     set -eu
 
     action="''${1:-}"
+    requested_profile="''${2:-}"
     status_file=${lib.escapeShellArg cfg.statusFile}
     interface=${lib.escapeShellArg cfg.interface}
     launchd_label=${lib.escapeShellArg cfg.launchdLabel}
     launchd_plist=${lib.escapeShellArg cfg.launchdPlist}
+
+    ${import ../../lib/select-profile.nix {
+      inherit lib;
+      inherit (cfg)
+        interface
+        configPath
+        profiles
+        selectionFile
+        ;
+    }}
+
+    # Serialize menu actions so two selections cannot leave two tunnels up.
+    lock_dir=${lib.escapeShellArg "/var/run/wireguard-${cfg.interface}.control-lock"}
+    if ! /bin/mkdir "$lock_dir"; then
+      printf '%s\n' 'Another WireGuard action is in progress.' >&2
+      exit 1
+    fi
+    trap '/bin/rmdir "$lock_dir"' EXIT
+
+    if [ -e ${lib.escapeShellArg "/var/run/wireguard-${cfg.interface}.launchd-disabled-before-activation"} ]; then
+      printf '%s\n' 'WireGuard rebuild is in progress.' >&2
+      exit 1
+    fi
 
     write_status() {
       state="$1"
@@ -43,6 +70,7 @@ let
     state=$state
     reason=$reason
     interface=$interface
+    profile=$selected_profile
     wifi_profile_id=
     last_handshake=0
     updated_at=$(/bin/date +%s)
@@ -69,8 +97,25 @@ let
       enable)
         enable_wireguard
         ;;
+      select)
+        # Validate before stopping the old profile. Arguments never become paths.
+        if ! resolve_profile "$requested_profile"; then
+          printf '%s\n' 'Unknown WireGuard profile.' >&2
+          exit 64
+        fi
+        if [ ! -r "$config_path" ]; then
+          printf 'Missing WireGuard configuration: %s\n' "$config_path" >&2
+          exit 1
+        fi
+        disable_wireguard
+        umask 077
+        tmp_file="$(/usr/bin/mktemp "$selection_file.XXXXXX")"
+        printf '%s\n' "$selected_profile" > "$tmp_file"
+        /bin/mv "$tmp_file" "$selection_file"
+        enable_wireguard
+        ;;
       *)
-        printf '%s\n' "usage: $0 enable|disable" >&2
+        printf '%s\n' "usage: $0 enable|disable|select [profile]" >&2
         exit 64
         ;;
     esac
@@ -81,21 +126,21 @@ let
 
     action="''${1:-}"
     case "$action" in
-      disable|enable)
+      disable|enable|select)
         if [ "$(/usr/bin/id -u)" -eq 0 ]; then
-          exec ${rootControlScript} "$action"
+          exec ${rootControlScript} "$action" "''${2:-}"
         fi
-        exec /usr/bin/sudo ${rootControlScript} "$action"
+        exec /usr/bin/sudo ${rootControlScript} "$action" "''${2:-}"
         ;;
       *)
-        printf '%s\n' "usage: $0 enable|disable" >&2
+        printf '%s\n' "usage: $0 enable|disable|select [profile]" >&2
         exit 64
         ;;
     esac
   '';
 in
 {
-  options.programs.wifiWireguardStatus = {
+  options.programs.wifiWireguardStatus = profileSettings.options // {
     enable = mkEnableOption "a SwiftBar menu for a wifiWireguard daemon";
 
     interface = mkOption {
@@ -165,6 +210,8 @@ in
   };
 
   config = mkIf cfg.enable {
+    assertions = profileSettings.assertions;
+
     home.packages = lib.optional cfg.installSwiftBar pkgs.swiftbar;
 
     home.file.${cfg.pluginPath} = {
@@ -176,6 +223,8 @@ in
           status_file=${lib.escapeShellArg cfg.statusFile}
           launchd_label=${lib.escapeShellArg cfg.launchdLabel}
           interface=${lib.escapeShellArg cfg.interface}
+          manager_interface=${lib.escapeShellArg cfg.interface}
+          selected_profile=${lib.escapeShellArg cfg.interface}
           log_path=${lib.escapeShellArg cfg.logPath}
 
           actual_wireguard_interface=""
@@ -202,6 +251,7 @@ in
                 state) state="$value" ;;
                 reason) reason="$value" ;;
                 interface) interface="$value" ;;
+                profile) selected_profile="$value" ;;
                 actual_interface) actual_wireguard_interface="$value" ;;
                 last_handshake) last_handshake="$value" ;;
                 updated_at) updated_at="$value" ;;
@@ -236,7 +286,7 @@ in
           esac
 
           rebuild_disabled=0
-          if [ -e "/var/run/wireguard-$interface.launchd-disabled-before-activation" ]; then
+          if [ -e "/var/run/wireguard-$manager_interface.launchd-disabled-before-activation" ]; then
             rebuild_disabled=1
           fi
           launchd_disabled=0
@@ -299,10 +349,20 @@ in
         ${lib.optionalString cfg.enableSystemControl ''
           if [ "$rebuild_disabled" -eq 1 ]; then
             printf '%s\n' 'Rebuild in progress; WireGuard remains disabled'
-          elif [ "$launchd_disabled" -eq 1 ]; then
-            printf 'Enable WireGuard | bash="%s" param1=enable terminal=true refresh=true\n' "${controlScript}"
           else
-            printf 'Disable WireGuard | bash="%s" param1=disable terminal=true refresh=true\n' "${controlScript}"
+            ${lib.concatMapStringsSep "\n" (name: ''
+              prefix=""
+              if [ "$selected_profile" = ${lib.escapeShellArg name} ] && [ "$state" = up ]; then
+                prefix="✓ "
+              fi
+              printf '%s%s | bash="%s" param1=select param2=%s terminal=true refresh=true\n' \
+                "$prefix" ${
+                  lib.escapeShellArg profileSettings.profiles.${name}.label
+                } "${controlScript}" ${lib.escapeShellArg name}
+            '') (builtins.attrNames profileSettings.profiles)}
+            if [ "$launchd_disabled" -eq 0 ]; then
+              printf 'Disconnect | bash="%s" param1=disable terminal=true refresh=true\n' "${controlScript}"
+            fi
           fi
         ''}
       '';

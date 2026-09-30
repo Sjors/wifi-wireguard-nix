@@ -79,6 +79,8 @@ elif a[0] == '-getdnsservers':
     print('\\n'.join(d[a[1]]) or 'No DNS servers set')
 elif a[0] == '-setdnsservers':
     assert a[2:] == ['Empty']
+    if os.environ.get('TEST_DNS_FAIL') == '1':
+        sys.exit(1)
     d[a[1]] = []
     p.write_text(json.dumps(d))
 elif a[0] == '-setsearchdomains':
@@ -96,7 +98,7 @@ esac
         config = root / 'wg0.conf'
         config.write_text('[Interface]\nDNS = 192.0.2.53, 2001:db8::53\n[Peer]\n')
         status, log, dns = root / 'status', root / 'log', root / 'dns.json'
-        script = re.sub(r'^config_path=.*$', 'config_path=' + shlex.quote(str(config)), stop, flags=re.M)
+        script = stop.replace('/etc/wireguard/wg0.conf', str(config))
         script = re.sub(r'^status_file=.*$', 'status_file=' + shlex.quote(str(status)), script, flags=re.M)
         script = re.sub(r'^exec >> .*$', 'exec >> ' + shlex.quote(str(log)) + ' 2>&1', script, flags=re.M)
         script = script.replace('/bin/launchctl', launchctl).replace('/usr/sbin/networksetup', networksetup)
@@ -126,6 +128,13 @@ esac
         subprocess.run([bash, str(runner)], env=dict(env, TEST_DAEMON_PID=''), timeout=5, check=True)
         assert json.loads(dns.read_text())['Custom'] == ['198.51.100.53']
         print('PASS: repeated disable is harmless')
+
+        dns.write_text(json.dumps(stale))
+        result = subprocess.run([bash, str(runner)], env=dict(env, TEST_DAEMON_PID='', TEST_DNS_FAIL='1'),
+                                timeout=5)
+        assert result.returncode == 1
+        assert 'cleanup command failed' in log.read_text()
+        print('PASS: failed DNS cleanup prevents a successful stop')
 
 
 if __name__ == '__main__':

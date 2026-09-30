@@ -41,6 +41,7 @@
                 services.wifiWireguard = {
                   enable = true;
                   interface = "wg0";
+                  profiles.wg1.label = "Work";
                 };
               }
             ];
@@ -56,6 +57,7 @@
                 programs.wifiWireguardStatus = {
                   enable = true;
                   interface = "wg0";
+                  profiles.wg1.label = "Work";
                 };
               }
             ];
@@ -72,6 +74,8 @@
               logPath
               launchdLabel
               resetDnsOnDown
+              profiles
+              selectionFile
               ;
           };
           plugin =
@@ -83,6 +87,7 @@
             cp ${./test_shutdown.py} "$out/tests/test_shutdown.py"
             cp ${./test_status.py} "$out/tests/test_status.py"
             cp ${./test_diagnostics.py} "$out/tests/test_diagnostics.py"
+            cp ${./test_profiles.py} "$out/tests/test_profiles.py"
             cp ${../lib/network_diagnostics.py} "$out/lib/network_diagnostics.py"
             cp ${../lib/clat_routes.py} "$out/lib/clat_routes.py"
           '';
@@ -103,6 +108,7 @@
               python3 ${testSource}/tests/test_shutdown.py ${daemon} ${stop}
               python3 ${testSource}/tests/test_status.py ${plugin} ${daemon}
               python3 ${testSource}/tests/test_diagnostics.py ${daemon}
+              python3 ${testSource}/tests/test_profiles.py ${plugin} ${daemon} ${stop}
             '';
           };
         }

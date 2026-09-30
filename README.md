@@ -11,7 +11,7 @@ captive portal or offline states, reset WireGuard DNS when the tunnel is
 down, and preserve a manual `launchctl disable` across rebuilds.
 
 The Home Manager module installs an optional SwiftBar plugin that displays
-daemon status and can enable or disable the launchd service through `sudo`.
+daemon status and can select a profile or disconnect through `sudo`.
 
 ## What This Flake Does Not Manage
 
@@ -90,6 +90,48 @@ All options below are under `services.wifiWireguard`. Paths containing
 | `preserveManualDisable` | `true` | Keep a manually disabled service off across rebuilds. |
 
 ## Connection policy
+
+### Selectable profiles
+
+Declare the same `profiles` in `services.wifiWireguard` and
+`programs.wifiWireguardStatus`. Keep `interface` and `configPath` as the default
+profile and the stable supervisor identity; switching profiles does not change
+the launchd label, status path, or log path. For example, in both modules:
+
+```nix
+interface = "wg0";
+profiles = {
+  wg0.label = "Home";
+  wg1.label = "Work";
+};
+```
+
+Profile keys must be valid wg-quick interface names (up to 15 characters).
+Each profile has a `label` and a `configPath`, defaulting to
+`/etc/wireguard/<profile>.conf`; the filename must match the profile key.
+Provision those configurations yourself, owned by root with mode `0600`.
+The default `interface`/`configPath` profile is always included, even when
+`profiles` is empty. An explicit entry for that profile can override its label
+and path.
+
+SwiftBar shows plain names and a check mark next to the connected profile.
+Choosing a name stops the old supervisor, cleans up its routes and DNS, saves
+the choice, and starts the new profile. Failed cleanup prevents startup of the
+new profile. Unknown names or missing configuration files leave the current
+tunnel untouched. Menu actions are serialized, and switches are blocked during
+a rebuild preserving manual disable. **Disconnect** disables the supervisor
+until a profile is selected again. Every profile shares the Wi-Fi exclusion and
+connectivity policy.
+
+The root-owned `selectionFile` (default
+`/var/db/wifi-wireguard-<interface>/profile`) remembers the choice across reboots
+and rebuilds. Match this option between both modules if overriding it.
+Its parent directory is created with mode `0700` during activation. If the saved
+profile is no longer declared, the next start uses the default profile.
+The menu reads only the daemon's public status file; it does not read keys or
+enumerate the root-only configuration directory.
+
+### Connectivity checks
 
 The supervisor keeps the tunnel down on excluded Wi-Fi profiles. Otherwise,
 it checks direct connectivity before bringing the tunnel up, using the probe
@@ -171,7 +213,7 @@ preferences.
 
 The Darwin and Home Manager options are configured independently. Match
 `interface`, `configPath`, `launchdLabel`, `statusFile`, `logPath`, and
-`resetDnsOnDown` between them. Matching `interface` is enough for paths and
+`resetDnsOnDown`, `profiles`, and `selectionFile` between them. Matching `interface` is enough for paths and
 labels that retain their defaults. Each user can install the plugin, but all
 control the same system-wide tunnel.
 
@@ -181,7 +223,7 @@ Additional options under `programs.wifiWireguardStatus`:
 | --- | --- | --- |
 | `enable` | `false` | Install the status plugin. |
 | `installSwiftBar` | `false` | Add SwiftBar to the Home Manager profile. |
-| `enableSystemControl` | `true` | Show Enable/Disable actions; the user needs sudo access. |
+| `enableSystemControl` | `true` | Show profile selection and Disconnect actions; the user needs sudo access. |
 | `pluginPath` | `"Library/Application Support/SwiftBar/Plugins/wireguard.30s.sh"` | Plugin file relative to the user's home; the default refreshes every 30 seconds. |
 | `launchdPlist` | `"/Library/LaunchDaemons/<launchdLabel>.plist"` | Plist used to bootstrap the service on enable. |
 
@@ -190,7 +232,7 @@ this tunnel's mapped interface and launchd state. Starting and disabled
 states are never promoted to connected merely because an interface exists.
 Rebuilds preserving a manual disable suppress tunnel startup until
 activation finishes. When `enableSystemControl` is true, it shows
-Enable/Disable actions that call `sudo`.
+profile selection and Disconnect actions that call `sudo`.
 
 Disable waits for the supervisor to exit before performing a final tunnel
 DNS cleanup and writing the disabled status. This also repairs leftover
@@ -215,8 +257,8 @@ different `wifiInterface`.
 
 ## Manual Control
 
-Use the SwiftBar **Disable WireGuard** and **Enable WireGuard** actions for
-normal operation. Disable invokes the shared stop helper, which waits for
+Use the SwiftBar profile names and **Disconnect** action for
+normal operation. Disconnect invokes the shared stop helper, which waits for
 the supervisor, cleans up owned CLAT routes and leftover tunnel DNS, and
 writes the disabled status. With `preserveManualDisable = true` (the
 default), it stays disabled across rebuilds.
@@ -309,10 +351,11 @@ Run all checks from this repository's root on macOS with Nix flakes enabled:
 nix run ./tests --no-update-lock-file
 ```
 
-This runs `deadnix`, `actionlint`, and four regression suites covering CLAT
+This runs `deadnix`, `actionlint`, and five regression suites covering CLAT
 route ownership and refresh, shutdown and DNS cleanup, SwiftBar status and
-disabled startup, and diagnostic filtering and transitions. Nix generates a
-generic `wg0` daemon, stop helper, and SwiftBar plugin from the real modules.
+disabled startup, diagnostic filtering and transitions, and profile switching.
+Nix generates a generic `wg0` supervisor with two selectable profiles, a stop
+helper, and a SwiftBar plugin from the real modules.
 Networking commands are mocked: the
 checks need no root access, never activate a Darwin configuration, and never
 create a real tunnel. They do not test live VPN connectivity.
