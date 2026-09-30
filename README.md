@@ -1,18 +1,27 @@
 # wifi-wireguard-nix
 
-Reusable nix-darwin and Home Manager modules for running WireGuard on macOS with Wi-Fi-aware behavior.
+Reusable nix-darwin and Home Manager modules for running WireGuard on macOS
+with Wi-Fi-aware behavior.
 
 **100% vibe coded, be careful when using this**
 
-The Darwin module runs a foreground `wg-quick` supervisor under launchd. It can keep a tunnel down on selected Wi-Fi networks, avoid re-enabling during captive portal or offline states, reset WireGuard DNS when the tunnel is down, and preserve a manual `launchctl disable` across rebuilds.
+The Darwin module runs a foreground `wg-quick` supervisor under launchd. It
+can keep a tunnel down on selected Wi-Fi networks, avoid re-enabling during
+captive portal or offline states, reset WireGuard DNS when the tunnel is
+down, and preserve a manual `launchctl disable` across rebuilds.
 
-The Home Manager module installs an optional SwiftBar plugin that displays daemon status and can enable or disable the launchd service through `sudo`.
+The Home Manager module installs an optional SwiftBar plugin that displays
+daemon status and can enable or disable the launchd service through `sudo`.
 
 ## What This Flake Does Not Manage
 
-This flake does not generate WireGuard private keys or peer configuration. Keep your real configuration in a root-owned file such as `/etc/wireguard/wg0.conf`, or manage that file with your own secret-management setup.
+This flake does not generate WireGuard private keys or peer configuration.
+Keep your real configuration in a root-owned file such as
+`/etc/wireguard/wg0.conf`, or manage that file with your own
+secret-management setup.
 
-It also does not include any Wi-Fi ProfileIDs by default. You provide the networks where the tunnel should stay down.
+It also does not include any Wi-Fi ProfileIDs by default. You provide the
+networks where the tunnel should stay down.
 
 ## Outputs
 
@@ -21,9 +30,10 @@ It also does not include any Wi-Fi ProfileIDs by default. You provide the networ
 
 ## nix-darwin Usage
 
-Add this fragment to an existing nix-darwin flake. It assumes you already declare
-the `nixpkgs` and `nix-darwin` inputs and configure your host platform, users, and
-state version. Merge the module entries into your existing configuration.
+Add this fragment to an existing nix-darwin flake. It assumes you already
+declare the `nixpkgs` and `nix-darwin` inputs and configure your host
+platform, users, and state version. Merge the module entries into your
+existing configuration.
 
 ```nix
 {
@@ -49,12 +59,13 @@ state version. Merge the module entries into your existing configuration.
 }
 ```
 
-Before activation, provision the existing `wg-quick` configuration at `configPath`
-with root ownership and mode `0600`. Keep its contents out of Nix expressions and
-the Nix store. The module installs the WireGuard tools and, by default, creates
-`/etc/wireguard` with mode `0700`; it does not create the configuration file.
-The logical `interface` should match the configuration filename (`wg0.conf` here);
-macOS assigns the actual tunnel a separate `utun` name.
+Before activation, provision the existing `wg-quick` configuration at
+`configPath` with root ownership and mode `0600`. Keep its contents out of
+Nix expressions and the Nix store. The module installs the WireGuard tools
+and, by default, creates `/etc/wireguard` with mode `0700`; it does not
+create the configuration file. The logical `interface` should match the
+configuration filename (`wg0.conf` here); macOS assigns the actual tunnel a
+separate `utun` name.
 
 All options below are under `services.wifiWireguard`. Paths containing
 `<interface>` follow the configured logical name.
@@ -80,47 +91,51 @@ All options below are under `services.wifiWireguard`. Paths containing
 
 ## Connection policy
 
-The supervisor keeps the tunnel down on excluded Wi-Fi profiles. Otherwise, it
-checks direct connectivity before bringing the tunnel up, using the probe URL
-and expected response text above. A failed direct probe leaves it waiting for
-connectivity or captive portal login.
+The supervisor keeps the tunnel down on excluded Wi-Fi profiles. Otherwise,
+it checks direct connectivity before bringing the tunnel up, using the probe
+URL and expected response text above. A failed direct probe leaves it
+waiting for connectivity or captive portal login.
 
-While the tunnel is up, the same probe follows the active routing configuration.
-With the defaults, the first failed probe marks the connection degraded and two
-consecutive failures bring it down. The supervisor then waits for a successful direct probe
-before reconnecting. Each loop sleeps for `checkInterval` after its work, so
-probe and setup time add to the interval. A manual disable prevents these retries.
+While the tunnel is up, the same probe follows the active routing
+configuration. With the defaults, the first failed probe marks the
+connection degraded and two consecutive failures bring it down. The
+supervisor then waits for a successful direct probe before reconnecting.
+Each loop sleeps for `checkInterval` after its work, so probe and setup time
+add to the interval. A manual disable prevents these retries.
 
-**This is not a kill switch.** Ordinary network access remains possible while the
-tunnel is down, including during startup, on excluded networks, and after a
-failed tunnel health check. The probe tests access to its URL; with split routing,
-that URL may be reachable outside the VPN. Peer routes come from your WireGuard
-configuration.
+**This is not a kill switch.** Ordinary network access remains possible
+while the tunnel is down, including during startup, on excluded networks,
+and after a failed tunnel health check. The probe tests access to its URL;
+with split routing, that URL may be reachable outside the VPN. Peer routes
+come from your WireGuard configuration.
 
 ## IPv6-only hotspots (CLAT/NAT64)
 
-On CLAT networks, the supervisor adds IPv6 host routes for the translated IPv4
-peer endpoints after `wg-quick up`, before its first tunnel probe. This prevents
-the tunnel's IPv6 routes from interfering with the outer UDP transport. It uses
-`wg show <mapped-interface> endpoints`, the endpoint's physical interface, that
-interface's advertised NAT64 prefixes, and its scoped IPv6 default gateway.
-It supports the RFC 6052 prefix lengths and does not hardcode a carrier prefix.
+On CLAT networks, the supervisor adds IPv6 host routes for the translated
+IPv4 peer endpoints after `wg-quick up`, before its first tunnel probe. This
+prevents the tunnel's IPv6 routes from interfering with the outer UDP
+transport. It uses `wg show <mapped-interface> endpoints`, the endpoint's
+physical interface, that interface's advertised NAT64 prefixes, and its
+scoped IPv6 default gateway. It supports the RFC 6052 prefix lengths and
+does not hardcode a carrier prefix.
 
-Routes are refreshed each supervisor interval, including after a prefix, gateway,
-or endpoint change. Only individual translated endpoint addresses bypass the
-VPN. The supervisor records routes it creates in
-`/var/run/wireguard-<interface>.clat-routes.json` and removes them on teardown;
-the shared manual-disable helper also performs this cleanup after interface loss.
-Existing matching manual routes are used without taking ownership, and conflicting
-host routes are left untouched with an error in the log. Failed operations are
-logged and retried; network transitions can therefore take a check interval.
+Routes are refreshed each supervisor interval, including after a prefix,
+gateway, or endpoint change. Only individual translated endpoint addresses
+bypass the VPN. The supervisor records routes it creates in
+`/var/run/wireguard-<interface>.clat-routes.json` and removes them on
+teardown; the shared manual-disable helper also performs this cleanup after
+interface loss. Existing matching manual routes are used without taking
+ownership, and conflicting host routes are left untouched with an error in
+the log. Failed operations are logged and retried; network transitions can
+therefore take a check interval.
 
 ## Home Manager SwiftBar Usage
 
-For Home Manager integrated into nix-darwin, include its Darwin module and pass
-the flake input to your Home Manager modules. Declare your `home-manager` input
-alongside the other inputs and add it to the `outputs` function arguments above.
-Then add these entries to the Darwin `modules` list:
+For Home Manager integrated into nix-darwin, include its Darwin module and
+pass the flake input to your Home Manager modules. Declare your
+`home-manager` input alongside the other inputs and add it to the `outputs`
+function arguments above. Then add these entries to the Darwin `modules`
+list:
 
 ```nix
 home-manager.darwinModules.home-manager
@@ -130,8 +145,8 @@ home-manager.darwinModules.home-manager
 }
 ```
 
-Replace `example` with an existing macOS user. In that user's `home.nix`, merge
-the following with their existing Home Manager settings:
+Replace `example` with an existing macOS user. In that user's `home.nix`,
+merge the following with their existing Home Manager settings:
 
 ```nix
 { wifi-wireguard-nix, ... }:
@@ -149,15 +164,16 @@ the following with their existing Home Manager settings:
 
 For standalone Home Manager, pass the same input through
 `home-manager.lib.homeManagerConfiguration`'s `extraSpecialArgs` instead.
-Launch SwiftBar and select `~/Library/Application Support/SwiftBar/Plugins` as
-its plugin directory, or set `pluginPath` to a file in your existing directory.
-The module installs the plugin; it does not configure SwiftBar's preferences.
+Launch SwiftBar and select `~/Library/Application Support/SwiftBar/Plugins`
+as its plugin directory, or set `pluginPath` to a file in your existing
+directory. The module installs the plugin; it does not configure SwiftBar's
+preferences.
 
 The Darwin and Home Manager options are configured independently. Match
 `interface`, `configPath`, `launchdLabel`, `statusFile`, `logPath`, and
-`resetDnsOnDown` between them. Matching `interface` is enough for paths and labels
-that retain their defaults. Each user can install the plugin, but all control the
-same system-wide tunnel.
+`resetDnsOnDown` between them. Matching `interface` is enough for paths and
+labels that retain their defaults. Each user can install the plugin, but all
+control the same system-wide tunnel.
 
 Additional options under `programs.wifiWireguardStatus`:
 
@@ -169,54 +185,62 @@ Additional options under `programs.wifiWireguardStatus`:
 | `pluginPath` | `"Library/Application Support/SwiftBar/Plugins/wireguard.30s.sh"` | Plugin file relative to the user's home; the default refreshes every 30 seconds. |
 | `launchdPlist` | `"/Library/LaunchDaemons/<launchdLabel>.plist"` | Plist used to bootstrap the service on enable. |
 
-The plugin reads the status file written by the Darwin daemon and checks this tunnel's mapped interface and launchd state. Starting and disabled states are never promoted to connected merely because an interface exists. Rebuilds preserving a manual disable suppress tunnel startup until activation finishes. When `enableSystemControl` is true, it shows Enable/Disable actions that call `sudo`.
+The plugin reads the status file written by the Darwin daemon and checks
+this tunnel's mapped interface and launchd state. Starting and disabled
+states are never promoted to connected merely because an interface exists.
+Rebuilds preserving a manual disable suppress tunnel startup until
+activation finishes. When `enableSystemControl` is true, it shows
+Enable/Disable actions that call `sudo`.
 
-Disable waits for the supervisor to exit before performing a final tunnel DNS
-cleanup and writing the disabled status. This also repairs leftover tunnel DNS
-when the interface has already disappeared (including after reboot). Only network
-services whose configured DNS contains a resolver from the tunnel config are
-reset. The daemon, menu, and rebuild cleanup share this implementation. If you
-set `services.wifiWireguard.resetDnsOnDown = false`, also set
-`programs.wifiWireguardStatus.resetDnsOnDown = false`.
+Disable waits for the supervisor to exit before performing a final tunnel
+DNS cleanup and writing the disabled status. This also repairs leftover
+tunnel DNS when the interface has already disappeared (including after
+reboot). Only network services whose configured DNS contains a resolver from
+the tunnel config are reset. The daemon, menu, and rebuild cleanup share
+this implementation. If you set `services.wifiWireguard.resetDnsOnDown =
+false`, also set `programs.wifiWireguardStatus.resetDnsOnDown = false`.
 
 ## Finding Wi-Fi ProfileIDs
 
-On macOS the daemon compares ProfileIDs, not SSIDs. One way to inspect the current Wi-Fi ProfileID is:
+On macOS the daemon compares ProfileIDs, not SSIDs. One way to inspect the
+current Wi-Fi ProfileID is:
 
 ```sh
 sudo sh -c "printf 'show State:/Network/Interface/en0/AirPort\n' | /usr/sbin/scutil"
 ```
 
-Look for the `ProfileID` field and put that value in `excludedWifiProfileIds`.
-Replace `en0` in the command if you configured a different `wifiInterface`.
+Look for the `ProfileID` field and put that value in
+`excludedWifiProfileIds`. Replace `en0` in the command if you configured a
+different `wifiInterface`.
 
 ## Manual Control
 
-Use the SwiftBar **Disable WireGuard** and **Enable WireGuard** actions for normal
-operation. Disable invokes the shared stop helper, which waits for the supervisor,
-cleans up owned CLAT routes and leftover tunnel DNS, and writes the disabled
-status. With `preserveManualDisable = true` (the default), it stays disabled across
-rebuilds.
+Use the SwiftBar **Disable WireGuard** and **Enable WireGuard** actions for
+normal operation. Disable invokes the shared stop helper, which waits for
+the supervisor, cleans up owned CLAT routes and leftover tunnel DNS, and
+writes the disabled status. With `preserveManualDisable = true` (the
+default), it stays disabled across rebuilds.
 
 For terminal-only operation, use the same generated stop helper. With
-`preserveManualDisable` enabled, find its absolute store path in the activation
-script of your built configuration. Run this from your consuming flake's root,
-replacing `my-mac` with your Darwin configuration name:
+`preserveManualDisable` enabled, find its absolute store path in the
+activation script of your built configuration. Run this from your consuming
+flake's root, replacing `my-mac` with your Darwin configuration name:
 
 ```sh
 nix eval --raw .#darwinConfigurations.my-mac.config.system.activationScripts.postActivation.text
 ```
 
-Locate the line ending in `-wireguard-stop-wg0` and run that absolute path with
-`sudo`. For example, the following is a template: replace `REPLACE_WITH_HASH` with
-the hash from that output, and use the helper from your current built configuration.
+Locate the line ending in `-wireguard-stop-wg0` and run that absolute path
+with `sudo`. For example, the following is a template: replace
+`REPLACE_WITH_HASH` with the hash from that output, and use the helper from
+your current built configuration.
 
 ```sh
 sudo /nix/store/REPLACE_WITH_HASH-wireguard-stop-wg0
 ```
 
-Using just `launchctl bootout` and `wg-quick down` skips the helper's final cleanup,
-which is needed when the tunnel interface has already disappeared.
+Using just `launchctl bootout` and `wg-quick down` skips the helper's final
+cleanup, which is needed when the tunnel interface has already disappeared.
 
 To enable again after the helper has unloaded the service:
 
@@ -226,9 +250,10 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/local.wireguard.wg0.plist
 sudo launchctl kickstart -k system/local.wireguard.wg0
 ```
 
-The bootstrap step loads the job removed during disable. If it is already loaded,
-skip that step; `sudo launchctl print system/local.wireguard.wg0` shows whether it
-is loaded. Adjust the label, plist path, and helper name for your configuration.
+The bootstrap step loads the job removed during disable. If it is already
+loaded, skip that step; `sudo launchctl print system/local.wireguard.wg0`
+shows whether it is loaded. Adjust the label, plist path, and helper name
+for your configuration.
 
 ## Troubleshooting
 
@@ -240,24 +265,26 @@ For example, a local user can follow the `wg0` tunnel with:
 tail -f /var/log/wireguard-wg0.log
 ```
 
-The background `wireguard-go` process also writes its runtime errors to this log,
-including failures to send packets or read the tunnel device.
+The background `wireguard-go` process also writes its runtime errors to this
+log, including failures to send packets or read the tunnel device.
 
 Supervisor messages include UTC timestamps. Failed probes distinguish direct
 connectivity from tunnel connectivity and record curl's exit code and error,
-HTTP status, local/remote IPs, DNS/connect/response timings, and redirect count.
-Recovery is logged after failures; routine successful probes stay quiet.
+HTTP status, local/remote IPs, DNS/connect/response timings, and redirect
+count. Recovery is logged after failures; routine successful probes stay
+quiet.
 
 Before a health-triggered disconnect, and on the first failed direct probe,
-the daemon records default routes, DNS resolvers, and the tunnel's MTU,
-peer endpoints, latest handshake timestamps, and transfer counters when its
-interface mapping exists. Tunnel teardown and DNS reset errors are also logged.
-These diagnostics do not change the probe or reconnect policy. Response bodies
-and WireGuard private/preshared keys are not included; logs do contain network
-addresses and public peer keys.
+the daemon records default routes, DNS resolvers, and the tunnel's MTU, peer
+endpoints, latest handshake timestamps, and transfer counters when its
+interface mapping exists. Tunnel teardown and DNS reset errors are also
+logged. These diagnostics do not change the probe or reconnect policy.
+Response bodies and WireGuard private/preshared keys are not included; logs
+do contain network addresses and public peer keys.
 
-A manual disable is preserved across rebuilds. Re-enable explicitly when ready
-to reproduce a failure, then inspect the timestamped failures before teardown.
+A manual disable is preserved across rebuilds. Re-enable explicitly when
+ready to reproduce a failure, then inspect the timestamped failures before
+teardown.
 
 ## Testing and continuous integration
 
@@ -267,21 +294,22 @@ Run all checks from this repository's root on macOS with Nix flakes enabled:
 nix run ./tests --no-update-lock-file
 ```
 
-This runs `deadnix`, `actionlint`, and three regression suites covering CLAT route
-ownership and refresh, shutdown and DNS cleanup, and SwiftBar status and disabled
-startup. Nix generates a generic `wg0` daemon, stop helper, and SwiftBar plugin
-from the real modules. Networking commands are mocked: the checks need no root
-access, never activate a Darwin configuration, and never create a real tunnel.
-They do not test live VPN connectivity.
+This runs `deadnix`, `actionlint`, and three regression suites covering CLAT
+route ownership and refresh, shutdown and DNS cleanup, and SwiftBar status
+and disabled startup. Nix generates a generic `wg0` daemon, stop helper, and
+SwiftBar plugin from the real modules. Networking commands are mocked: the
+checks need no root access, never activate a Darwin configuration, and never
+create a real tunnel. They do not test live VPN connectivity.
 
-GitHub Actions runs the same command on a native ARM64 macOS runner for pushes
-and pull requests. The test flake also supports local Intel macOS runs.
+GitHub Actions runs the same command on a native ARM64 macOS runner for
+pushes and pull requests. The test flake also supports local Intel macOS
+runs.
 
 The separate test flake pins nixpkgs, nix-darwin, and Home Manager in
-`tests/flake.lock`; the public module flake remains dependency-free. CI caches
-the Nix store by OS, architecture, dependency lock, and source hashes, with
-fallback keys for reusing dependencies after source changes. Tests run even on
-a cache hit. Update the test dependencies explicitly with:
+`tests/flake.lock`; the public module flake remains dependency-free. CI
+caches the Nix store by OS, architecture, dependency lock, and source
+hashes, with fallback keys for reusing dependencies after source changes.
+Tests run even on a cache hit. Update the test dependencies explicitly with:
 
 ```sh
 nix flake update --flake ./tests
@@ -295,8 +323,8 @@ The routing suite can run directly with Python 3 from the repository root:
 PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clat_routes.py
 ```
 
-To test scripts generated by a consuming configuration, build that configuration
-first, then supply the script paths to the other suites:
+To test scripts generated by a consuming configuration, build that
+configuration first, then supply the script paths to the other suites:
 
 ```sh
 python3 tests/test_shutdown.py /nix/store/...-wireguard-daemon-wg0 /nix/store/...-wireguard-stop-wg0
@@ -304,8 +332,9 @@ python3 tests/test_status.py /path/to/generated-wireguard-plugin.sh /nix/store/.
 ```
 
 These paths are placeholders. Use the daemon from
-`config.launchd.daemons.wireguard-<interface>.command`, the stop helper referenced
-in `config.system.activationScripts.postActivation.text` when manual-disable
-preservation is enabled, and the installed plugin at the Home Manager
-`programs.wifiWireguardStatus.pluginPath`. Use a generic `wg0` configuration
-matching the test fixtures; the main test command builds this automatically.
+`config.launchd.daemons.wireguard-<interface>.command`, the stop helper
+referenced in `config.system.activationScripts.postActivation.text` when
+manual-disable preservation is enabled, and the installed plugin at the Home
+Manager `programs.wifiWireguardStatus.pluginPath`. Use a generic `wg0`
+configuration matching the test fixtures; the main test command builds this
+automatically.
