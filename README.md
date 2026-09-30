@@ -183,3 +183,26 @@ and the stop script referenced in `config.system.activationScripts.postActivatio
 The tests mock networking commands and verify prompt TERM handling, cleanup after
 interface loss, preservation of unrelated DNS, and waiting for a late daemon exit
 before writing the final disabled status. They do not require root or change networking.
+
+## Continuous integration
+
+GitHub Actions runs all three regression suites on a native macOS runner for
+pushes and pull requests. Nix generates a generic `wg0` daemon, stop helper, and
+SwiftBar plugin from the real modules. The job also runs `deadnix` and
+`actionlint`. It never activates a Darwin configuration or creates a real tunnel.
+
+Run the same job locally from this repository's root on macOS:
+
+```sh
+nix run ./tests --no-update-lock-file
+```
+
+The separate test flake pins nixpkgs, nix-darwin, and Home Manager in
+`tests/flake.lock`; the public module flake remains dependency-free. CI caches
+the Nix store by OS, architecture, dependency lock, and source hashes, with
+fallback keys for reusing dependencies after source changes. Tests run even on
+a cache hit. Update the test dependencies explicitly with:
+
+```sh
+nix flake update --flake ./tests
+```

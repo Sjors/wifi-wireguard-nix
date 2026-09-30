@@ -1,0 +1,108 @@
+{
+  description = "Standalone macOS regression tests for wifi-wireguard-nix";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-25.11-darwin";
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin/nix-darwin-25.11";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    home-manager = {
+      url = "github:nix-community/home-manager/release-25.11";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    {
+      nixpkgs,
+      nix-darwin,
+      home-manager,
+      ...
+    }:
+    let
+      systems = [
+        "aarch64-darwin"
+        "x86_64-darwin"
+      ];
+      forAllSystems = nixpkgs.lib.genAttrs systems;
+    in
+    {
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          darwin = nix-darwin.lib.darwinSystem {
+            modules = [
+              ../modules/darwin/wifi-wireguard.nix
+              {
+                nixpkgs.hostPlatform = system;
+                system.stateVersion = 6;
+                services.wifiWireguard = {
+                  enable = true;
+                  interface = "wg0";
+                };
+              }
+            ];
+          };
+          home = home-manager.lib.homeManagerConfiguration {
+            inherit pkgs;
+            modules = [
+              ../modules/home-manager/swiftbar-status.nix
+              {
+                home.username = "ci";
+                home.homeDirectory = "/Users/ci";
+                home.stateVersion = "25.11";
+                programs.wifiWireguardStatus = {
+                  enable = true;
+                  interface = "wg0";
+                };
+              }
+            ];
+          };
+          cfg = darwin.config.services.wifiWireguard;
+          daemon = darwin.config.launchd.daemons.wireguard-wg0.command;
+          stop = import ../lib/stop.nix {
+            inherit pkgs;
+            lib = pkgs.lib;
+            inherit (cfg)
+              interface
+              configPath
+              statusFile
+              logPath
+              launchdLabel
+              resetDnsOnDown
+              ;
+          };
+          plugin =
+            pkgs.writeText "wireguard-test-plugin.sh"
+              home.config.home.file.${home.config.programs.wifiWireguardStatus.pluginPath}.text;
+          testSource = pkgs.runCommand "wireguard-regression-sources" { } ''
+            mkdir -p "$out/tests" "$out/lib"
+            cp ${./test_clat_routes.py} "$out/tests/test_clat_routes.py"
+            cp ${./test_shutdown.py} "$out/tests/test_shutdown.py"
+            cp ${./test_status.py} "$out/tests/test_status.py"
+            cp ${../lib/clat_routes.py} "$out/lib/clat_routes.py"
+          '';
+        in
+        {
+          default = pkgs.writeShellApplication {
+            name = "test-wifi-wireguard";
+            runtimeInputs = [
+              pkgs.python3
+              pkgs.deadnix
+              pkgs.actionlint
+            ];
+            text = ''
+              export PYTHONDONTWRITEBYTECODE=1
+              deadnix --fail .
+              actionlint .github/workflows/ci.yml
+              python3 ${testSource}/tests/test_clat_routes.py
+              python3 ${testSource}/tests/test_shutdown.py ${daemon} ${stop}
+              python3 ${testSource}/tests/test_status.py ${plugin} ${daemon}
+            '';
+          };
+        }
+      );
+    };
+}
