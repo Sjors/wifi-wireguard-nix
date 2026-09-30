@@ -102,7 +102,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clat_routes.py
 }
 ```
 
-The plugin reads the status file written by the Darwin daemon and checks the live WireGuard and launchd state. When `enableSystemControl` is true, it shows Enable/Disable actions that call `sudo`.
+The plugin reads the status file written by the Darwin daemon and checks this tunnel's mapped interface and launchd state. Starting and disabled states are never promoted to connected merely because an interface exists. Rebuilds preserving a manual disable suppress tunnel startup until activation finishes. When `enableSystemControl` is true, it shows Enable/Disable actions that call `sudo`.
 
 Disable waits for the supervisor to exit before performing a final tunnel DNS
 cleanup and writing the disabled status. This also repairs leftover tunnel DNS

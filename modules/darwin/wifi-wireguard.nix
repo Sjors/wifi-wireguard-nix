@@ -79,17 +79,11 @@ let
     }
 
     actual_wireguard_interface() {
-      ${pkgs.wireguard-tools}/bin/wg show interfaces 2>/dev/null | ${pkgs.gawk}/bin/awk -v wanted="$interface" '
-        NF > 0 {
-          for (i = 1; i <= NF; i++) {
-            if ($i == wanted) {
-              print $i
-              exit
-            }
-          }
-          print $1
-        }
-      '
+      local mapped_interface
+      mapped_interface="$(cat "/var/run/wireguard/$interface.name" 2>/dev/null || true)"
+      if [ -n "$mapped_interface" ] && /sbin/ifconfig "$mapped_interface" >/dev/null 2>&1; then
+        printf '%s\n' "$mapped_interface"
+      fi
     }
 
     latest_handshake() {
@@ -103,11 +97,13 @@ let
     }
 
     write_status() {
+      local mapped_interface=""
       state="$1"
       reason="$2"
       wifi_profile_id="$3"
       last_handshake=0
       if [ "$state" = "up" ]; then
+        mapped_interface="$(actual_wireguard_interface)"
         last_handshake="$(latest_handshake)"
         if [ -z "$last_handshake" ]; then
           last_handshake=0
@@ -120,6 +116,7 @@ let
     state=$state
     reason=$reason
     interface=$interface
+    actual_interface=$mapped_interface
     wifi_profile_id=$wifi_profile_id
     last_handshake=$last_handshake
     updated_at=$(/bin/date +%s)
@@ -269,6 +266,16 @@ let
       sleep "$check_interval" &
       wait $! || true
     }
+
+    # nix-darwin may bootstrap the new job before postActivation restores its
+    # disabled flag. Do not create a tunnel during that rebuild window.
+    ${lib.optionalString cfg.preserveManualDisable ''
+      if [ -e ${lib.escapeShellArg disabledStateFile} ]; then
+        log "rebuild preserving manual disable; not starting tunnel"
+        write_status down disabled "$(wifi_profile_id)"
+        exit 0
+      fi
+    ''}
 
     trap cleanup EXIT
     trap 'exit 0' INT TERM

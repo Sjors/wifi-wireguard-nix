@@ -178,6 +178,7 @@ in
           interface=${lib.escapeShellArg cfg.interface}
           log_path=${lib.escapeShellArg cfg.logPath}
 
+          actual_wireguard_interface=""
           state="unknown"
           reason="missing"
           last_handshake="0"
@@ -201,6 +202,7 @@ in
                 state) state="$value" ;;
                 reason) reason="$value" ;;
                 interface) interface="$value" ;;
+                actual_interface) actual_wireguard_interface="$value" ;;
                 last_handshake) last_handshake="$value" ;;
                 updated_at) updated_at="$value" ;;
               esac
@@ -220,37 +222,33 @@ in
             fi
           }
 
-          wg_interfaces="$(${pkgs.wireguard-tools}/bin/wg show interfaces 2>/dev/null || true)"
+          # The daemon owns the state. An interface can exist during startup
+          # or shutdown, and other WireGuard tunnels must not override it.
+          # wg-quick's .name file is root-only; the daemon publishes the
+          # non-secret mapped name in its readable status file instead.
           actual_wireguard_up=0
-          actual_wireguard_interface=""
-          if [ -n "$wg_interfaces" ]; then
-            for wg_interface in $wg_interfaces; do
-              if [ -z "$actual_wireguard_interface" ] || [ "$wg_interface" = "$interface" ]; then
+          case "$actual_wireguard_interface" in
+            utun[0-9]*)
+              if /sbin/ifconfig "$actual_wireguard_interface" >/dev/null 2>&1; then
                 actual_wireguard_up=1
-                actual_wireguard_interface="$wg_interface"
               fi
-              if [ "$wg_interface" = "$interface" ]; then
-                actual_wireguard_interface="$wg_interface"
-              fi
-            done
-          fi
+              ;;
+          esac
 
-          if [ "$actual_wireguard_up" -eq 1 ] && [ "$state" = "down" ]; then
-            state="up"
-            reason="manual"
-            last_handshake="$(${pkgs.wireguard-tools}/bin/wg show "$actual_wireguard_interface" latest-handshakes 2>/dev/null | ${pkgs.gawk}/bin/awk 'BEGIN { max = 0 } $2 > max { max = $2 } END { print max }')"
-            if [ -z "$last_handshake" ]; then
-              last_handshake=0
-            fi
+          rebuild_disabled=0
+          if [ -e "/var/run/wireguard-$interface.launchd-disabled-before-activation" ]; then
+            rebuild_disabled=1
           fi
-
           launchd_disabled=0
-          if /bin/launchctl print-disabled system 2>/dev/null | /usr/bin/grep -q "\"$launchd_label\" => disabled"; then
+          if [ "$rebuild_disabled" -eq 1 ] || /bin/launchctl print-disabled system 2>/dev/null | /usr/bin/grep -q "\"$launchd_label\" => disabled"; then
             launchd_disabled=1
-            if [ "$actual_wireguard_up" -eq 0 ]; then
-              state="down"
-              reason="disabled"
-            fi
+            state="down"
+            reason="disabled"
+            last_handshake=0
+          elif [ "$state" = "up" ] && [ "$actual_wireguard_up" -eq 0 ]; then
+            state="down"
+            reason="stopped"
+            last_handshake=0
           fi
 
           now=$(/bin/date +%s)
@@ -299,7 +297,9 @@ in
           printf 'Log: %s\n' "$log_path"
           printf '%s\n' '---'
         ${lib.optionalString cfg.enableSystemControl ''
-          if [ "$launchd_disabled" -eq 1 ]; then
+          if [ "$rebuild_disabled" -eq 1 ]; then
+            printf '%s\n' 'Rebuild in progress; WireGuard remains disabled'
+          elif [ "$launchd_disabled" -eq 1 ]; then
             printf 'Enable WireGuard | bash="%s" param1=enable terminal=true refresh=true\n' "${controlScript}"
           else
             printf 'Disable WireGuard | bash="%s" param1=disable terminal=true refresh=true\n' "${controlScript}"
