@@ -108,3 +108,29 @@ sudo launchctl kickstart -k system/local.wireguard.wg0
 ```
 
 Adjust the label and config path for your `interface` if you do not use `wg0`.
+
+## Troubleshooting
+
+The system daemon writes a shared log at `services.wifiWireguard.logPath`
+(default `/var/log/wireguard-<interface>.log`), readable by all local users.
+For example, a local user can follow the `wg0` tunnel with:
+
+```sh
+tail -f /var/log/wireguard-wg0.log
+```
+
+Supervisor messages include UTC timestamps. Failed probes distinguish direct
+connectivity from tunnel connectivity and record curl's exit code and error,
+HTTP status, local/remote IPs, DNS/connect/response timings, and redirect count.
+Recovery is logged after failures; routine successful probes stay quiet.
+
+Before a health-triggered disconnect, and on the first failed direct probe,
+the daemon records default routes, DNS resolvers, and the tunnel's MTU,
+peer endpoints, latest handshake timestamps, and transfer counters when its
+interface mapping exists. Tunnel teardown and DNS reset errors are also logged.
+These diagnostics do not change the probe or reconnect policy. Response bodies
+and WireGuard private/preshared keys are not included; logs do contain network
+addresses and public peer keys.
+
+A manual disable is preserved across rebuilds. Re-enable explicitly when ready
+to reproduce a failure, then inspect the timestamped failures before teardown.

@@ -34,6 +34,52 @@ let
     failures=0
     captive_logged=0
 
+    log() {
+      printf '[%s] wireguard: %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
+    }
+
+    log_lines() {
+      local label="$1" line
+      while IFS= read -r line || [ -n "$line" ]; do
+        log "$label: $line"
+      done
+    }
+
+    log_command() {
+      local label="$1" output rc=0
+      shift
+      output="$("$@" 2>&1)" || rc=$?
+      if [ -n "$output" ]; then
+        printf '%s\n' "$output" | log_lines "$label"
+      fi
+      if [ "$rc" -ne 0 ]; then
+        log "$label: exit=$rc"
+      fi
+      return 0
+    }
+
+    network_diagnostics() {
+      local actual_interface field
+      log "diagnostics: tunnel_up=$up failures=$failures/$failure_threshold wifi_profile_id=$(wifi_profile_id)"
+      log_command 'IPv4 default route' /sbin/route -n get -inet default
+      log_command 'IPv6 default route' /sbin/route -n get -inet6 default
+      /usr/sbin/scutil --dns 2>&1 | ${pkgs.gawk}/bin/awk '
+        /resolver #|nameserver\[|if_index|flags|reach/ { print }
+      ' | log_lines DNS
+
+      # Resolve this tunnel's Darwin name; do not report an unrelated tunnel.
+      actual_interface="$(cat "/var/run/wireguard/$interface.name" 2>/dev/null || true)"
+      if [ -n "$actual_interface" ]; then
+        /sbin/ifconfig "$actual_interface" 2>&1 | ${pkgs.gawk}/bin/awk 'NR == 1' | log_lines 'tunnel interface'
+        # Explicit fields only: `wg show ... dump` includes private keys.
+        for field in endpoints latest-handshakes transfer; do
+          log_command "wg $actual_interface $field" ${pkgs.wireguard-tools}/bin/wg show "$actual_interface" "$field"
+        done
+      else
+        log "diagnostics: no interface mapping for $interface"
+      fi
+    }
+
     actual_wireguard_interface() {
       ${pkgs.wireguard-tools}/bin/wg show interfaces 2>/dev/null | ${pkgs.gawk}/bin/awk -v wanted="$interface" '
         NF > 0 {
@@ -85,18 +131,35 @@ let
     }
 
     probe_healthy() {
-      output="$(${pkgs.curl}/bin/curl \
+      local context="$1" probe_dir output metrics rc=0 matched=no
+      probe_dir="$(${pkgs.coreutils}/bin/mktemp -d)" || {
+        log "$context probe: could not create diagnostic temporary directory"
+        return 1
+      }
+      metrics="$(${pkgs.curl}/bin/curl \
         --silent \
         --show-error \
         --location \
         --max-time "$probe_max_time" \
-        "$probe_url" 2>/dev/null || true)"
+        --output "$probe_dir/body" \
+        --write-out 'http=%{http_code} remote=%{remote_ip} local=%{local_ip} dns=%{time_namelookup}s connect=%{time_connect}s first_byte=%{time_starttransfer}s total=%{time_total}s redirects=%{num_redirects}' \
+        "$probe_url" 2>"$probe_dir/error")" || rc=$?
+      output="$(cat "$probe_dir/body" 2>/dev/null || true)"
       case "$output" in
-        *"$probe_expect"*)
-          return 0
-          ;;
+        *"$probe_expect"*) matched=yes ;;
       esac
-      return 1
+      # Preserve the existing health decision (expected response text), while
+      # recording transport errors separately. Never log captive-portal bodies.
+      if [ "$matched" = no ]; then
+        log "$context probe failed: curl_exit=$rc expected_text=$matched $metrics"
+        if [ -s "$probe_dir/error" ]; then
+          log_lines "$context curl" < "$probe_dir/error"
+        fi
+      elif [ "$failures" -gt 0 ] || [ "$captive_logged" -eq 1 ]; then
+        log "$context probe recovered: curl_exit=$rc $metrics"
+      fi
+      ${pkgs.coreutils}/bin/rm -rf "$probe_dir"
+      [ "$matched" = yes ]
     }
 
     primary_network_service() {
@@ -186,9 +249,9 @@ let
         return 0
       fi
 
-      printf '%s\n' "wireguard: resetting DNS on $service to DHCP-provided defaults"
-      /usr/sbin/networksetup -setdnsservers "$service" Empty >/dev/null 2>&1 || true
-      /usr/sbin/networksetup -setsearchdomains "$service" Empty >/dev/null 2>&1 || true
+      log "resetting DNS on $service to DHCP-provided defaults"
+      log_command "reset DNS on $service" /usr/sbin/networksetup -setdnsservers "$service" Empty
+      log_command "reset search domains on $service" /usr/sbin/networksetup -setsearchdomains "$service" Empty
     }
 
     reset_wireguard_dns() {
@@ -216,7 +279,7 @@ let
       if [ -n "$service" ] && service_uses_wireguard_dns "$service"; then
         reset_dns_service "$service"
         if service_uses_wireguard_dns "$service"; then
-          printf '%s\n' "wireguard: DNS on $service still points at $interface; direct connectivity probe may fail"
+          log "DNS on $service still points at $interface; direct connectivity probe may fail"
         fi
       fi
     ''}
@@ -227,11 +290,11 @@ let
       actual_interface="$(actual_wireguard_interface)"
       if [ "$up" -eq 1 ] || [ -n "$actual_interface" ]; then
         if [ -n "$actual_interface" ] && [ "$actual_interface" != "$interface" ]; then
-          printf '%s\n' "wireguard: bringing $interface down from $actual_interface"
+          log "bringing $interface down from $actual_interface"
         else
-          printf '%s\n' "wireguard: bringing $interface down"
+          log "bringing $interface down"
         fi
-        ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path" >/dev/null 2>&1 || true
+        log_command 'wg-quick down' ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path"
         up=0
       fi
       ensure_fallback_dns
@@ -240,7 +303,8 @@ let
     bring_up() {
       rc=0
       output="$(${pkgs.wireguard-tools}/bin/wg-quick up "$config_path" 2>&1)" || rc=$?
-      printf '%s\n' "$output"
+      printf '%s\n' "$output" | log_lines 'wg-quick up'
+      log "wg-quick up: exit=$rc"
 
       if [ "$rc" -ne 0 ]; then
         case "$output" in
@@ -266,12 +330,13 @@ let
     }
 
     trap cleanup INT TERM EXIT
+    log "supervisor starting: check_interval=''${check_interval}s probe_timeout=''${probe_max_time}s failure_threshold=$failure_threshold"
     write_status down starting "$(wifi_profile_id)"
 
     while true; do
       profile_id="$(wifi_profile_id)"
       if excluded_profile_id="$(excluded_wifi_profile_id "$profile_id")"; then
-        printf '%s\n' "wireguard: current Wi-Fi profile \"$excluded_profile_id\" is excluded; leaving $interface down"
+        log "current Wi-Fi profile \"$excluded_profile_id\" is excluded; leaving $interface down"
         write_status down excluded_ssid "$profile_id"
         bring_down
         sleep "$check_interval"
@@ -279,13 +344,15 @@ let
       fi
 
       if [ "$up" -eq 1 ]; then
-        if probe_healthy; then
+        if probe_healthy tunnel; then
           failures=0
           write_status up connected "$profile_id"
         else
           failures=$((failures + 1))
+          log "tunnel probe failures=$failures/$failure_threshold"
           if [ "$failures" -ge "$failure_threshold" ]; then
-            printf '%s\n' "wireguard: tunnel health probe failed; leaving $interface down until direct connectivity recovers"
+            network_diagnostics
+            log "tunnel health probe failed; leaving $interface down until direct connectivity recovers"
             write_status down captive "$profile_id"
             bring_down
           else
@@ -294,18 +361,19 @@ let
         fi
       else
         if [ -n "$(actual_wireguard_interface)" ]; then
-          printf '%s\n' "wireguard: found stale $interface interface while marked down; resetting tunnel"
+          log "found stale $interface interface while marked down; resetting tunnel"
           bring_down
         else
           ensure_fallback_dns
         fi
-        if probe_healthy; then
+        if probe_healthy direct; then
           captive_logged=0
-          bring_up || printf '%s\n' "wireguard: failed to bring $interface up; will retry"
+          bring_up || log "failed to bring $interface up; will retry"
         else
           write_status down captive "$profile_id"
           if [ "$captive_logged" -eq 0 ]; then
-            printf '%s\n' "wireguard: direct network appears captive or offline; waiting before re-enabling $interface"
+            network_diagnostics
+            log "direct network appears captive or offline; waiting before re-enabling $interface"
             captive_logged=1
           fi
         fi
