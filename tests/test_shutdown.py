@@ -101,6 +101,7 @@ esac
         script = re.sub(r'^exec >> .*$', 'exec >> ' + shlex.quote(str(log)) + ' 2>&1', script, flags=re.M)
         script = script.replace('/bin/launchctl', launchctl).replace('/usr/sbin/networksetup', networksetup)
         script = script.replace('/var/run/wireguard/$interface.name', str(root / 'absent.name'))
+        script = script.replace('clat_routes cleanup', ': # CLAT tested separately')
         runner.write_text(script)
         for late_writer in (False, True):
             stale = {'Wi-Fi': ['192.0.2.53'], 'iPhone USB': ['2001:db8::53'], 'Custom': ['198.51.100.53']}

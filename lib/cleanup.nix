@@ -24,6 +24,13 @@
     return 0
   }
 
+  clat_routes() {
+    log_command 'CLAT routes' ${pkgs.python3}/bin/python3 ${./clat_routes.py} "$1" \
+      --state "/var/run/wireguard-$interface.clat-routes.json" \
+      --mapping "/var/run/wireguard/$interface.name" \
+      --wg ${pkgs.wireguard-tools}/bin/wg
+  }
+
   wireguard_dns_servers() {
     ${pkgs.gawk}/bin/awk '
       BEGIN { interface_section = 0 }

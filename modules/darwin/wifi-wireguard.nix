@@ -226,6 +226,7 @@ let
         log_command 'wg-quick down' ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path"
         up=0
       fi
+      clat_routes cleanup
       ensure_fallback_dns
     }
 
@@ -247,6 +248,7 @@ let
       fi
 
       up=1
+      clat_routes sync
       failures=0
       captive_logged=0
       write_status up connected "$(wifi_profile_id)"
@@ -284,6 +286,7 @@ let
       fi
 
       if [ "$up" -eq 1 ]; then
+        clat_routes sync
         if probe_healthy tunnel; then
           failures=0
           write_status up connected "$profile_id"

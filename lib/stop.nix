@@ -42,6 +42,7 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
   if [ -f "/var/run/wireguard/$interface.name" ]; then
     log_command 'wg-quick down' ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path"
   fi
+  clat_routes cleanup
   ${lib.optionalString resetDnsOnDown ''
     # Run even when launchd already removed the interface, or after a reboot.
     # wg-quick down alone cannot restore DNS without its original monitor.

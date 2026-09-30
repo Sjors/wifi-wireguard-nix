@@ -63,6 +63,30 @@ Useful options:
 - `services.wifiWireguard.resetDnsOnDown`
 - `services.wifiWireguard.preserveManualDisable`
 
+## IPv6-only hotspots (CLAT/NAT64)
+
+On CLAT networks, the supervisor adds IPv6 host routes for the translated IPv4
+peer endpoints after `wg-quick up`, before its first tunnel probe. This prevents
+the tunnel's IPv6 routes from interfering with the outer UDP transport. It uses
+`wg show <mapped-interface> endpoints`, the endpoint's physical interface, that
+interface's advertised NAT64 prefixes, and its scoped IPv6 default gateway.
+It supports the RFC 6052 prefix lengths and does not hardcode a carrier prefix.
+
+Routes are refreshed each supervisor interval, including after a prefix, gateway,
+or endpoint change. Only individual translated endpoint addresses bypass the
+VPN. The supervisor records routes it creates in
+`/var/run/wireguard-<interface>.clat-routes.json` and removes them on teardown;
+the shared manual-disable helper also performs this cleanup after interface loss.
+Existing matching manual routes are used without taking ownership, and conflicting
+host routes are left untouched with an error in the log. Failed operations are
+logged and retried; network transitions can therefore take a check interval.
+
+Run the unprivileged mocked routing tests with:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clat_routes.py
+```
+
 ## Home Manager SwiftBar Usage
 
 ```nix
