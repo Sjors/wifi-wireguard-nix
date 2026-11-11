@@ -41,7 +41,10 @@
                 services.wifiWireguard = {
                   enable = true;
                   interface = "wg0";
+                  excludedWifiProfileIds = [ "example-default-wifi-profile-id" ];
                   profiles.wg1.label = "Work";
+                  profiles.wg1.excludedWifiProfileIds = [ "example-work-wifi-profile-id" ];
+                  profiles.wg2.excludedWifiProfileIds = [ ];
                 };
               }
             ];

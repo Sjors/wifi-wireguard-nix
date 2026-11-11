@@ -76,7 +76,7 @@ All options below are under `services.wifiWireguard`. Paths containing
 | `interface` | `"wg0"` | Logical tunnel name. |
 | `configPath` | `"/etc/wireguard/<interface>.conf"` | Existing `wg-quick` configuration. |
 | `wifiInterface` | `"en0"` | Interface checked for Wi-Fi exclusions. |
-| `excludedWifiProfileIds` | `[ ]` | Wi-Fi profiles where the tunnel stays down. |
+| `excludedWifiProfileIds` | `[ ]` | Default Wi-Fi exclusions, inherited unless a tunnel overrides them. |
 | `launchdLabel` | `"local.wireguard.<interface>"` | System LaunchDaemon label. |
 | `statusFile` | `"/var/run/wireguard-<interface>.status"` | Shared daemon status. |
 | `logPath` | `"/var/log/wireguard-<interface>.log"` | Shared diagnostic log. |
@@ -102,7 +102,9 @@ the launchd label, status path, or log path. For example, in both modules:
 interface = "wg0";
 profiles = {
   wg0.label = "Home";
+  wg0.excludedWifiProfileIds = [ "example-home-wifi-profile-id" ];
   wg1.label = "Work";
+  wg1.excludedWifiProfileIds = [ ];
 };
 ```
 
@@ -112,7 +114,10 @@ Each profile has a `label` and a `configPath`, defaulting to
 Provision those configurations yourself, owned by root with mode `0600`.
 The default `interface`/`configPath` profile is always included, even when
 `profiles` is empty. An explicit entry for that profile can override its label
-and path.
+and path. Each profile can also set `excludedWifiProfileIds`: `null` (the
+default) inherits `services.wifiWireguard.excludedWifiProfileIds`, a list
+replaces those defaults for that tunnel, and `[ ]` allows every Wi-Fi network.
+These exclusions are enforced by the Darwin supervisor.
 
 SwiftBar shows plain names and a check mark next to the connected profile.
 Choosing a name stops the old supervisor, cleans up its routes and DNS, saves
@@ -120,8 +125,8 @@ the choice, and starts the new profile. Failed cleanup prevents startup of the
 new profile. Unknown names or missing configuration files leave the current
 tunnel untouched. Menu actions are serialized, and switches are blocked during
 a rebuild preserving manual disable. **Disconnect** disables the supervisor
-until a profile is selected again. Every profile shares the Wi-Fi exclusion and
-connectivity policy.
+until a profile is selected again. Wi-Fi exclusions follow the selected profile;
+every profile shares the connectivity checks.
 
 The root-owned `selectionFile` (default
 `/var/db/wifi-wireguard-<interface>/profile`) remembers the choice across reboots

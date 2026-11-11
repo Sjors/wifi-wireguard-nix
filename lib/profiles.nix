@@ -26,6 +26,11 @@ in
                 default = if name == cfg.interface then cfg.configPath else "/etc/wireguard/${name}.conf";
                 description = "Root-owned wg-quick configuration; filename must match the profile name.";
               };
+              excludedWifiProfileIds = lib.mkOption {
+                type = lib.types.nullOr (lib.types.listOf lib.types.str);
+                default = null;
+                description = "Wi-Fi ProfileIDs where this tunnel stays down. Null inherits the Darwin service exclusions; an empty list allows every Wi-Fi network.";
+              };
             };
           }
         )

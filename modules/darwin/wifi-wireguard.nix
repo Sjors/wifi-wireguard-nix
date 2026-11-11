@@ -14,9 +14,13 @@ let
     types
     ;
 
-  excludedWifiProfilePatterns =
-    lib.concatMapStringsSep "|" lib.escapeShellArg
-      cfg.excludedWifiProfileIds;
+  profileExclusions = lib.mapAttrs (
+    _: profile:
+    if (profile.excludedWifiProfileIds or null) == null then
+      cfg.excludedWifiProfileIds
+    else
+      profile.excludedWifiProfileIds
+  ) profileSettings.profiles;
   disabledStateFile = "/var/run/wireguard-${cfg.interface}.launchd-disabled-before-activation";
 
   wireguardGo = pkgs.writeShellScript "wireguard-go-logged-${cfg.interface}" ''
@@ -225,15 +229,22 @@ let
     }
 
     excluded_wifi_profile_id() {
-      profile_id="$1"
-    ${lib.optionalString (cfg.excludedWifiProfileIds != [ ]) ''
-      case "$profile_id" in
-        ${excludedWifiProfilePatterns})
-          printf '%s\n' "$profile_id"
-          return 0
-          ;;
+      case "$interface" in
+        ${lib.concatStringsSep "\n" (
+          lib.mapAttrsToList (name: ids: ''
+            ${lib.escapeShellArg name})
+              ${lib.optionalString (ids != [ ]) ''
+                case "$1" in
+                  ${lib.concatMapStringsSep "|" lib.escapeShellArg ids})
+                    printf '%s\n' "$1"
+                    return 0
+                    ;;
+                esac
+              ''}
+              ;;
+          '') profileExclusions
+        )}
       esac
-    ''}
       return 1
     }
 
@@ -413,7 +424,7 @@ in
       type = types.listOf types.str;
       default = [ ];
       example = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
-      description = "Wi-Fi ProfileID values where the tunnel should be kept down.";
+      description = "Default Wi-Fi ProfileID exclusions, inherited by profiles unless they override excludedWifiProfileIds.";
     };
 
     launchdLabel = mkOption {

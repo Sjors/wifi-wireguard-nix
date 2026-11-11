@@ -100,6 +100,43 @@ printf 'stop:%s\n' "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
             assert result.stdout == f'{expected}:{configs[expected]}', result.stdout
     print('PASS: daemon and shutdown use the saved profile and fall back when it is removed')
 
+    # Exercise the real loop with networking mocked: blocked Wi-Fi must skip
+    # probes and startup, and an override must replace the inherited defaults.
+    prefix = redirect(daemon).split('# nix-darwin may bootstrap', 1)[0]
+    loop = daemon.split('\nwhile true; do', 1)[1]
+    for saved, wifi, excluded in [
+        ('wg0', 'example-default-wifi-profile-id', True),
+        ('wg0', 'example-work-wifi-profile-id', False),
+        ('wg1', 'example-default-wifi-profile-id', False),
+        ('wg1', 'example-work-wifi-profile-id', True),
+        ('wg2', 'example-default-wifi-profile-id', False),
+        ('wg2', 'example-work-wifi-profile-id', False),
+        ('removed', 'example-default-wifi-profile-id', True),
+        ('wg0', '', False),
+    ]:
+        selection.write_text(saved + '\n')
+        overrides = '''
+log() { :; }
+check_loop_gap() { :; }
+wifi_profile_id() { printf '%s\\n' "$TEST_WIFI_PROFILE"; }
+write_status() { printf 'STATUS:%s:%s\\n' "$1" "$2"; }
+actual_wireguard_interface() { :; }
+ensure_fallback_dns() { :; }
+probe_healthy() { echo PROBE; }
+bring_up() { echo UP; }
+bring_down() { echo DOWN; }
+pause_loop() { exit 0; }
+'''
+        result = subprocess.run([bash], input=prefix + overrides + '\nwhile true; do\n' + loop,
+                                text=True, capture_output=True, check=True, timeout=5,
+                                env=dict(os.environ, TEST_WIFI_PROFILE=wifi))
+        lines = result.stdout.splitlines()
+        assert ('STATUS:down:excluded_ssid' in lines) == excluded, result.stdout
+        assert ('DOWN' in lines) == excluded, result.stdout
+        assert ('UP' in lines) == (not excluded), result.stdout
+        assert ('PROBE' in lines) == (not excluded), result.stdout
+    print('PASS: Wi-Fi exclusions inherit, replace, or clear defaults for the selected tunnel')
+
     # Render the real menu, mocking all queries to macOS network state.
     menu = re.sub(r'^\s*status_file=.*$', 'status_file=' + shlex.quote(str(status)), plugin, flags=re.M)
     query = executable('query', 'exit 0\n')
