@@ -42,6 +42,13 @@ def pf(*args, stdin=None):
     return command('/sbin/pfctl', *args, stdin=stdin)
 
 
+def load_filter(contents):
+    # Limit the transaction to this anchor's filter rules, including when
+    # clearing them. Darwin requires table loading for rule optimization,
+    # so disable optimization when loading only filter rules.
+    pf('-a', ANCHOR, '-R', '-o', 'none', '-f', '-', stdin=contents)
+
+
 def port(value):
     if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 65535:
         raise ValueError('invalid WireGuard port')
@@ -133,11 +140,13 @@ def reference_exists(token):
 
 
 def apply(state, tunnel=()):
-    installed = check_parent()
+    # PF can still list our anchor after release emptied its rules. An
+    # anchor name alone neither proves ownership nor means filtering is active.
+    existing = pf('-a', ANCHOR, '-s', 'rules').strip() if check_parent() else ''
     previous = json.loads(state.read_text()) if state.exists() else {}
-    if installed and not state.exists():
-        raise RuntimeError('refusing to replace an unowned PF anchor')
-    if not installed:
+    if existing and not state.exists():
+        raise RuntimeError('refusing to replace unowned PF filter rules')
+    if not existing:
         previous.pop('addresses', None)
     token = previous.get('token')
     if token and not reference_exists(token):
@@ -150,7 +159,7 @@ def apply(state, tunnel=()):
     if portal.CACHE.exists() and json.loads(portal.CACHE.read_text())['network'] != portal.network(command):
         portal.forget()
     base = rules(*tunnel)
-    pf('-a', ANCHOR, '-f', '-', stdin=portal.exceptions() + base)
+    load_filter(portal.exceptions() + base)
     if not token:
         output = pf('-E')
         match = re.search(r'^Token\s*:\s*([0-9]+)\s*$', output, re.M)
@@ -178,7 +187,7 @@ def release(state):
     if not state.exists():
         return
     token = json.loads(state.read_text()).get('token')
-    pf('-a', ANCHOR, '-f', '-', stdin='')
+    load_filter('')
     if token and reference_exists(token):
         pf('-X', token)
     state.unlink()
@@ -197,12 +206,12 @@ def probe_socket(address, service):
         local = sock.getsockname()[1]
         exception = (f'{family} proto {proto} from any port {local} to {address} '
                      f'port {service} user 0' + ('' if udp else ' flags any'))
-        pf('-a', ANCHOR, '-f', '-', stdin=rules(probe=exception))
+        load_filter(rules(probe=exception))
         try:
             sock.connect((str(address), service))
             yield sock
         finally:
-            pf('-a', ANCHOR, '-f', '-', stdin=rules())
+            load_filter(rules())
 
 
 def probe_address(server, kind, host='captive.apple.com'):
@@ -281,7 +290,7 @@ def detect_portal(state):
         return 'unknown'
     finally:
         signal.alarm(0)
-        pf('-a', ANCHOR, '-f', '-', stdin=rules())
+        load_filter(rules())
 
 
 @contextmanager
@@ -295,7 +304,7 @@ def close_window():
     if portal.OPEN.exists():
         portal.OPEN.unlink()
         if STATE.exists():
-            pf('-a', ANCHOR, '-f', '-', stdin=json.loads(STATE.read_text())['base'])
+            load_filter(json.loads(STATE.read_text())['base'])
 
 
 def open_window():
@@ -325,7 +334,7 @@ def open_window():
             if extra is not None:
                 base = json.loads(STATE.read_text())['base']
                 clat_routes.save(portal.OPEN, {'session': session, 'pid': os.getpid(), 'rules': extra})
-                pf('-a', ANCHOR, '-f', '-', stdin=extra + base)
+                load_filter(extra + base)
 
     try:
         asyncio.run(portal.serve(record, update))

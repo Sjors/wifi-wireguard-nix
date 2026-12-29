@@ -76,7 +76,8 @@ printf 'stop:%s:%s\n' "$1" "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
     configs['wg0'].write_text('[Interface]\n')
     print('PASS: unknown profiles and missing configs leave the current tunnel untouched')
 
-    assert run('select', 'wg0', fail=True).returncode == 1
+    failed = run('select', 'wg0', fail=True)
+    assert failed.returncode == 1 and 'Cannot switch WireGuard profiles' in failed.stderr
     assert events.read_text() == 'stop:switch:wg1\n' and selection.read_text() == 'wg1\n'
     assert not lock.exists()
     print('PASS: failed teardown prevents selection changes and connection startup')

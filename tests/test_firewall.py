@@ -23,7 +23,7 @@ class Firewall(unittest.TestCase):
         self.root = Path(tmp.name)
         self.state = self.root / 'state'
         self.calls = []
-        self.anchor = ''
+        self.anchor = None
         self.parent = 'scrub-anchor "com.apple/*" all fragment reassemble\nanchor "com.apple/*" all\n'
         self.fail = None
         self.patch = patch.multiple(portal, CACHE=self.root / 'portal', OPEN=self.root / 'open')
@@ -44,8 +44,8 @@ class Firewall(unittest.TestCase):
         if args == ('-s', 'rules'):
             return self.parent
         if args == ('-a', 'com.apple', '-s', 'Anchors'):
-            return 'com.apple/200.AirDrop\n' + (fw.ANCHOR if self.anchor else '')
-        if args == ('-a', fw.ANCHOR, '-f', '-'):
+            return 'com.apple/200.AirDrop\n' + (fw.ANCHOR if self.anchor is not None else '')
+        if args == ('-a', fw.ANCHOR, '-R', '-o', 'none', '-f', '-'):
             self.anchor = stdin
             return ''
         if args == ('-a', fw.ANCHOR, '-s', 'rules'):
@@ -85,6 +85,25 @@ class Firewall(unittest.TestCase):
         self.assertEqual(self.anchor, '')
         fw.release(self.state)
         self.assertEqual(self.calls[-1], ('-X', '123456'))
+
+    def test_reconnect_after_release_leaves_empty_anchor(self):
+        fw.apply(self.state)
+        fw.release(self.state)
+        self.assertTrue(fw.check_parent())
+        self.assertEqual(self.anchor, '')
+        self.assertFalse(self.state.exists())
+        fw.apply(self.state)
+        self.assertEqual(self.anchor, fw.rules())
+        self.assertEqual(self.calls.count(('-E',)), 2)
+        self.assertEqual(self.calls.count(('-k', '192.0.2.2')), 2)
+
+    def test_unowned_filter_is_untouched(self):
+        self.anchor = 'block drop in all'
+        with self.assertRaisesRegex(RuntimeError, 'unowned'):
+            fw.apply(self.state)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.anchor, 'block drop in all')
+        self.assertNotIn(('-E',), self.calls)
 
     def test_failed_setup(self):
         self.parent = 'pass out quick all\n' + self.parent

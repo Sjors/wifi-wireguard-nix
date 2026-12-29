@@ -108,7 +108,10 @@ let
           printf 'Missing WireGuard configuration: %s\n' "$config_path" >&2
           exit 1
         fi
-        disable_wireguard switch
+        if ! disable_wireguard switch; then
+          printf 'Cannot switch WireGuard profiles. See %s for the error.\n' ${lib.escapeShellArg cfg.logPath} >&2
+          exit 1
+        fi
         umask 077
         tmp_file="$(/usr/bin/mktemp "$selection_file.XXXXXX")"
         printf '%s\n' "$selected_profile" > "$tmp_file"
