@@ -32,23 +32,28 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          darwin = nix-darwin.lib.darwinSystem {
-            modules = [
-              ../modules/darwin/wifi-wireguard.nix
-              {
-                nixpkgs.hostPlatform = system;
-                system.stateVersion = 6;
-                services.wifiWireguard = {
-                  enable = true;
-                  interface = "wg0";
-                  excludedWifiProfileIds = [ "example-default-wifi-profile-id" ];
-                  profiles.wg1.label = "Work";
-                  profiles.wg1.excludedWifiProfileIds = [ "example-work-wifi-profile-id" ];
-                  profiles.wg2.excludedWifiProfileIds = [ ];
-                };
-              }
-            ];
-          };
+          mkDarwin =
+            killSwitch:
+            nix-darwin.lib.darwinSystem {
+              modules = [
+                ../modules/darwin/wifi-wireguard.nix
+                {
+                  nixpkgs.hostPlatform = system;
+                  system.stateVersion = 6;
+                  services.wifiWireguard = {
+                    inherit killSwitch;
+                    enable = true;
+                    interface = "wg0";
+                    excludedWifiProfileIds = [ "example-default-wifi-profile-id" ];
+                    profiles.wg1.label = "Work";
+                    profiles.wg1.excludedWifiProfileIds = [ "example-work-wifi-profile-id" ];
+                    profiles.wg2.excludedWifiProfileIds = [ ];
+                  };
+                }
+              ];
+            };
+          darwin = mkDarwin false;
+          protectedDaemon = (mkDarwin true).config.launchd.daemons.wireguard-wg0.command;
           home = home-manager.lib.homeManagerConfiguration {
             inherit pkgs;
             modules = [
@@ -58,6 +63,7 @@
                 home.homeDirectory = "/Users/ci";
                 home.stateVersion = "25.11";
                 programs.wifiWireguardStatus = {
+                  killSwitch = true;
                   enable = true;
                   interface = "wg0";
                   profiles.wg1.label = "Work";
@@ -87,6 +93,9 @@
           testSource = pkgs.runCommand "wireguard-regression-sources" { } ''
             mkdir -p "$out/tests" "$out/lib"
             cp ${./test_clat_routes.py} "$out/tests/test_clat_routes.py"
+            cp ${./test_firewall.py} "$out/tests/test_firewall.py"
+            cp ${../lib/portal.py} "$out/lib/portal.py"
+            cp ${../lib/firewall.py} "$out/lib/firewall.py"
             cp ${./test_shutdown.py} "$out/tests/test_shutdown.py"
             cp ${./test_status.py} "$out/tests/test_status.py"
             cp ${./test_diagnostics.py} "$out/tests/test_diagnostics.py"
@@ -99,7 +108,7 @@
           default = pkgs.writeShellApplication {
             name = "test-wifi-wireguard";
             runtimeInputs = [
-              pkgs.python3
+              (pkgs.python3.withPackages (ps: [ ps.dnspython ]))
               pkgs.deadnix
               pkgs.actionlint
             ];
@@ -108,6 +117,7 @@
               deadnix --fail .
               actionlint .github/workflows/ci.yml
               python3 ${testSource}/tests/test_clat_routes.py
+              python3 ${testSource}/tests/test_firewall.py ${protectedDaemon} ${plugin}
               python3 ${testSource}/tests/test_shutdown.py ${daemon} ${stop}
               python3 ${testSource}/tests/test_status.py ${plugin} ${daemon}
               python3 ${testSource}/tests/test_diagnostics.py ${daemon}

@@ -138,7 +138,7 @@ enumerate the root-only configuration directory.
 
 ### Connectivity checks
 
-The supervisor keeps the tunnel down on excluded Wi-Fi profiles. Otherwise,
+By default the supervisor keeps the tunnel down on excluded Wi-Fi profiles. Otherwise,
 it checks direct connectivity before bringing the tunnel up, using the probe
 URL and expected response text above. A failed direct probe leaves it
 waiting for connectivity or captive portal login.
@@ -150,11 +150,77 @@ supervisor then waits for a successful direct probe before reconnecting.
 Each loop sleeps for `checkInterval` after its work, so probe and setup time
 add to the interval. A manual disable prevents these retries.
 
-**This is not a kill switch.** Ordinary network access remains possible
+**With the default settings there is no kill switch.** Ordinary network access remains possible
 while the tunnel is down, including during startup, on excluded networks,
 and after a failed tunnel health check. The probe tests access to its URL;
 with split routing, that URL may be reachable outside the VPN. Peer routes
 come from your WireGuard configuration.
+
+### Optional PF kill switch and captive portals
+
+Set `services.wifiWireguard.killSwitch = true;` and, for the menu,
+`programs.wifiWireguardStatus.killSwitch = true;`. Both default to false.
+Use full-tunnel profiles with numeric peer endpoints or local host mappings.
+An uncached peer hostname may prevent startup because bootstrap DNS is blocked.
+Split routes outside the selected tunnel will also be blocked.
+
+On a non-excluded network the supervisor installs the block **before**
+starting WireGuard. It skips the normal direct connectivity probe. After
+setup it checks the mapped utun and WireGuard control socket and refreshes
+the UDP exceptions for the current listen port, peer addresses and ports,
+including NAT64 translations. Failed setup and health checks trigger retries
+with the block in place. Switching profiles and stopping the supervisor
+retain the block. **Disconnect** and a configured exclusion restore ordinary
+network access for every app.
+
+The filter uses the first child of the active `com.apple/*` PF filter anchor.
+It denies IPv4 and IPv6 egress including LAN, other tunnels and encrypted DNS.
+Loopback, the managed utun, DHCP, IPv6 neighbor discovery and peer transport
+remain subject to subsequent PF policies. Installing protection removes PF
+states for local off-tunnel addresses in both directions. Existing connections
+on those addresses can break. No global rules or state tables are flushed.
+
+When setup or tunnel health fails, a bounded helper queries the default
+resolver for `captive.apple.com` and checks Apple's HTTP hotspot page.
+It can also resolve the first redirect host. Each direct exception is scoped
+to a bound root socket, protocol, destination and port. The network can see
+these requests and supply an untrusted login page. A changed response is a
+portal hint, never permission to unblock apps.
+
+On identified Wi-Fi, **Allow captive portal** opens a private WebKit window
+using the local Swift toolchain (macOS 14+ with Command Line Tools). A
+credentialed loopback proxy pins the detected host, IP, port and underlying
+interface for this window. Cross-domain redirects, third-party resources and
+some login flows will fail. No global browser or DNS exception is added.
+Cookies stay in memory while the window is open, including across tunnel
+retries. Close it or uncheck the menu item to end the session. The root-only
+portal URL can be reopened on the same network after connection. A detected
+change of Wi-Fi ProfileID, gateway or interface, or release of the block,
+forgets it. Networks without a recognizable redirect or ProfileID may have
+no usable portal action.
+
+**Limits and recovery.** Protection begins only after PF setup and state
+cleanup succeed. Boot, leaving an excluded network, sleep and external
+changes to PF or interface ownership can leave gaps before the next check.
+This assumes the stock PF parent layout, without skipped physical interfaces
+or conflicting stateful filters. `firewall_error` means protection could not
+be verified. Check the log and inspect the active rules with
+`sudo pfctl -a com.apple/000.wifi-wireguard -s rules`. Verify native DNS and
+off-tunnel traffic separately on a test network. Blocking an alternate DNS
+service can cause timeouts.
+
+Use Disconnect before disabling this option or rolling back. If the menu
+fails, stop the supervisor first, then release only this module's anchor
+and recorded PF enable reference. Adjust the label for your installation.
+
+```sh
+sudo launchctl disable system/local.wireguard.wg0
+sudo launchctl bootout system/local.wireguard.wg0
+sudo /run/current-system/sw/bin/wifi-wireguard-firewall release
+```
+
+Retry Disconnect for leftover WireGuard routes or DNS. Never disable PF
+globally or delete the reference file to recover.
 
 ## IPv6-only hotspots (CLAT/NAT64)
 
@@ -356,7 +422,8 @@ Run all checks from this repository's root on macOS with Nix flakes enabled:
 nix run ./tests --no-update-lock-file
 ```
 
-This runs `deadnix`, `actionlint`, and five regression suites covering CLAT
+This runs `deadnix`, `actionlint`, and six regression suites covering PF rules,
+portal isolation, tunnel retries, CLAT
 route ownership and refresh, shutdown and DNS cleanup, SwiftBar status and
 disabled startup, diagnostic filtering and transitions, and profile switching.
 Nix generates a generic `wg0` supervisor with two selectable profiles, a stop

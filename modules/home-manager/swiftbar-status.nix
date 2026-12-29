@@ -23,6 +23,7 @@ let
       logPath
       launchdLabel
       resetDnsOnDown
+      killSwitch
       profiles
       selectionFile
       ;
@@ -80,14 +81,14 @@ let
     }
 
     disable_wireguard() {
-      ${stopWireguard}
+      ${stopWireguard} "$@"
     }
 
     enable_wireguard() {
       write_status down starting
       /bin/launchctl enable "system/$launchd_label"
       /bin/launchctl bootstrap system "$launchd_plist" >/dev/null 2>&1 || true
-      /bin/launchctl kickstart -k "system/$launchd_label"
+      /bin/launchctl kickstart "system/$launchd_label"
     }
 
     case "$action" in
@@ -107,7 +108,7 @@ let
           printf 'Missing WireGuard configuration: %s\n' "$config_path" >&2
           exit 1
         fi
-        disable_wireguard
+        disable_wireguard switch
         umask 077
         tmp_file="$(/usr/bin/mktemp "$selection_file.XXXXXX")"
         printf '%s\n' "$selected_profile" > "$tmp_file"
@@ -119,6 +120,16 @@ let
         exit 64
         ;;
     esac
+  '';
+
+  portalControl = pkgs.writeShellScript "wifi-wireguard-portal" ''
+    set -euo pipefail
+    firewall=${import ../../lib/firewall.nix { inherit pkgs; }}/bin/wifi-wireguard-firewall
+    if [ -e /var/run/wifi-wireguard-portal.open ]; then
+      /usr/bin/sudo "$firewall" close
+    else
+      /usr/bin/sudo "$firewall" open | /usr/bin/swift ${../../lib/portal.swift}
+    fi
   '';
 
   controlScript = pkgs.writeShellScript "wifi-wireguard-swiftbar-control" ''
@@ -142,6 +153,8 @@ in
 {
   options.programs.wifiWireguardStatus = profileSettings.options // {
     enable = mkEnableOption "a SwiftBar menu for a wifiWireguard daemon";
+
+    killSwitch = mkEnableOption "keeping PF active across profile switches and releasing it on Disconnect (match services.wifiWireguard.killSwitch)";
 
     interface = mkOption {
       type = types.str;
@@ -294,6 +307,12 @@ in
             launchd_disabled=1
             state="down"
             reason="disabled"
+            ${lib.optionalString cfg.killSwitch ''
+              if [ -e /var/run/wifi-wireguard-pf.json ]; then
+                reason="firewall_cleanup_pending"
+                launchd_disabled=0
+              fi
+            ''}
             last_handshake=0
           elif [ "$state" = "up" ] && [ "$actual_wireguard_up" -eq 0 ]; then
             state="down"
@@ -326,7 +345,7 @@ in
             up:manual|up:manual_excluded_ssid)
               header="| image=$(build_icon_pair '#2563eb' '#60a5fa')"
               ;;
-            down:captive|down:error)
+            down:captive|down:error|down:firewall_*|down:retrying)
               header="| image=$(build_icon_pair '#dc2626' '#f87171')"
               ;;
             down:disabled|down:excluded_ssid|down:stopped)
@@ -342,6 +361,11 @@ in
           printf 'Interface: %s\n' "$interface"
           printf 'State: %s\n' "$state"
           printf 'Reason: %s\n' "$reason"
+          ${lib.optionalString cfg.killSwitch ''
+            if [ "$reason" = captive ]; then
+              printf '%s\n' 'Possible captive portal detected'
+            fi
+          ''}
           printf 'Last handshake: %s\n' "$handshake_label"
           printf 'Status age: %s\n' "$updated_label"
           printf 'Log: %s\n' "$log_path"
@@ -360,6 +384,15 @@ in
                   lib.escapeShellArg profileSettings.profiles.${name}.label
                 } "${controlScript}" ${lib.escapeShellArg name}
             '') (builtins.attrNames profileSettings.profiles)}
+            ${lib.optionalString cfg.killSwitch ''
+              if [ -e /var/run/wifi-wireguard-portal.json ]; then
+                prefix=""
+                if [ -e /var/run/wifi-wireguard-portal.open ]; then
+                  prefix="✓ "
+                fi
+                printf '%sAllow captive portal | bash="%s" terminal=true refresh=true\n' "$prefix" "${portalControl}"
+              fi
+            ''}
             if [ "$launchd_disabled" -eq 0 ]; then
               printf 'Disconnect | bash="%s" param1=disable terminal=true refresh=true\n' "${controlScript}"
             fi

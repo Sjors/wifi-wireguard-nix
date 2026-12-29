@@ -7,6 +7,7 @@
   logPath,
   launchdLabel,
   resetDnsOnDown,
+  killSwitch ? false,
   profiles ? { },
   selectionFile ? "/var/db/wifi-wireguard-${interface}/profile",
 }:
@@ -30,6 +31,13 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
 
   ${import ./cleanup.nix { inherit pkgs; }}
 
+  ${lib.optionalString killSwitch ''
+    firewall=${import ./firewall.nix { inherit pkgs; }}/bin/wifi-wireguard-firewall
+    if [ "''${1:-}" = switch ]; then
+      "$firewall" hold
+    fi
+  ''}
+
   log "manual disable: stopping $launchd_label"
   /bin/launchctl disable "system/$launchd_label"
   daemon_pid="$(/bin/launchctl print "system/$launchd_label" 2>/dev/null | ${pkgs.gawk}/bin/awk '$1 == "pid" && $2 == "=" { print $3; exit }')"
@@ -50,6 +58,15 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
       done
       ;;
   esac
+
+  ${lib.optionalString killSwitch ''
+    # A previous supervisor may have observed an exclusion during bootout.
+    if [ "''${1:-}" = switch ]; then
+      "$firewall" hold
+    else
+      "$firewall" release
+    fi
+  ''}
 
   if [ -f "/var/run/wireguard/$interface.name" ]; then
     log_command 'wg-quick down' ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path"

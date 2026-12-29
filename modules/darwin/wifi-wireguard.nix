@@ -31,6 +31,8 @@ let
     exec ${pkgs.wireguard-go}/bin/wireguard-go "$@" >> ${lib.escapeShellArg cfg.logPath} 2>&1
   '';
 
+  firewall = import ../../lib/firewall.nix { inherit pkgs; };
+
   stopWireguard = import ../../lib/stop.nix {
     inherit pkgs lib;
     inherit (cfg)
@@ -40,6 +42,7 @@ let
       logPath
       launchdLabel
       resetDnsOnDown
+      killSwitch
       profiles
       selectionFile
       ;
@@ -57,6 +60,7 @@ let
     probe_max_time=${toString cfg.probe.maxTime}
     check_interval=${toString cfg.checkInterval}
     failure_threshold=${toString cfg.failureThreshold}
+    kill_switch=${if cfg.killSwitch then "1" else "0"}
     up=0
     failures=0
     captive_logged=0
@@ -77,6 +81,29 @@ let
     }}
 
     ${import ../../lib/cleanup.nix { inherit pkgs; }}
+
+    firewall() {
+      if [ "$kill_switch" -eq 1 ]; then
+        ${firewall}/bin/wifi-wireguard-firewall "$1" --mapping "/var/run/wireguard/$interface.name"
+      fi
+    }
+
+    firewall_error() {
+      log "firewall failed; protection unverified, see log"
+      write_status down firewall_error "$(wifi_profile_id)"
+    }
+
+    check_portal() {
+      local result
+      if ! result="$(firewall portal)"; then
+        firewall_error
+        return
+      fi
+      log "direct portal check: $result"
+      if [ "$result" = captive ]; then
+        write_status down captive "$(wifi_profile_id)"
+      fi
+    }
 
     network_diagnostics() {
       local reason="$1" actual_interface field now previous
@@ -264,6 +291,12 @@ let
     }
 
     bring_down() {
+      # Revoke the utun exception before removing the interface. A stale
+      # exception could otherwise match a different VPN reusing its number.
+      if [ "$up" -eq 1 ] && ! firewall hold; then
+        firewall_error
+        return 1
+      fi
       actual_interface="$(actual_wireguard_interface)"
       if [ "$up" -eq 1 ] || [ -n "$actual_interface" ]; then
         if [ -n "$actual_interface" ] && [ "$actual_interface" != "$interface" ]; then
@@ -280,6 +313,10 @@ let
 
     bring_up() {
       rc=0
+      ${lib.optionalString cfg.killSwitch ''
+        # A cold start cannot resolve an uncached peer through direct DNS.
+        export WG_ENDPOINT_RESOLUTION_RETRIES=0
+      ''}
       output="$(WG_QUICK_USERSPACE_IMPLEMENTATION=${wireguardGo} ${pkgs.wireguard-tools}/bin/wg-quick up "$config_path" 2>&1)" || rc=$?
       printf '%s\n' "$output" | log_lines 'wg-quick up'
       log "wg-quick up: exit=$rc"
@@ -290,6 +327,10 @@ let
             ;;
           *)
             write_status down error "$(wifi_profile_id)"
+            if [ "$kill_switch" -eq 1 ]; then
+              ensure_fallback_dns
+              check_portal
+            fi
             return "$rc"
             ;;
         esac
@@ -297,9 +338,18 @@ let
 
       up=1
       clat_routes sync
+      if ! firewall sync; then
+        firewall_error
+        if bring_down; then check_portal; fi
+        return 1
+      fi
       failures=0
       captive_logged=0
-      write_status up connected "$(wifi_profile_id)"
+      if [ "$kill_switch" -eq 1 ]; then
+        write_status up checking "$(wifi_profile_id)"
+      else
+        write_status up connected "$(wifi_profile_id)"
+      fi
       return 0
     }
 
@@ -308,7 +358,8 @@ let
       trap - EXIT
       trap "" INT TERM
       log "supervisor stopping"
-      bring_down
+      # launchd restarts, rebuilds and profile switches retain the block.
+      bring_down || return 1
       write_status down stopped "$(wifi_profile_id)"
     }
 
@@ -350,15 +401,21 @@ let
       profile_id="$(wifi_profile_id)"
       if excluded_profile_id="$(excluded_wifi_profile_id "$profile_id")"; then
         log "current Wi-Fi profile \"$excluded_profile_id\" is excluded; leaving $interface down"
-        write_status down excluded_ssid "$profile_id"
-        bring_down
+        if bring_down && firewall release; then
+          write_status down excluded_ssid "$profile_id"
+        else
+          firewall_error
+        fi
         pause_loop
         continue
       fi
 
       if [ "$up" -eq 1 ]; then
         clat_routes sync
-        if probe_healthy tunnel; then
+        if ! firewall sync; then
+          firewall_error
+          if bring_down; then check_portal; fi
+        elif probe_healthy tunnel; then
           failures=0
           write_status up connected "$profile_id"
         else
@@ -366,21 +423,33 @@ let
           log "tunnel probe failures=$failures/$failure_threshold"
           network_diagnostics tunnel-failed
           if [ "$failures" -ge "$failure_threshold" ]; then
-            log "tunnel health probe failed; leaving $interface down until direct connectivity recovers"
-            write_status down captive "$profile_id"
-            bring_down
+            if [ "$kill_switch" -eq 1 ]; then
+              log "tunnel health probe failed; retrying behind firewall"
+              write_status down retrying "$profile_id"
+            else
+              log "tunnel health probe failed; leaving $interface down until direct connectivity recovers"
+              write_status down captive "$profile_id"
+            fi
+            if bring_down && [ "$kill_switch" -eq 1 ]; then
+              check_portal
+            fi
           else
             write_status up degraded "$profile_id"
           fi
         fi
       else
+        if ! firewall hold; then
+          firewall_error
+          pause_loop
+          continue
+        fi
         if [ -n "$(actual_wireguard_interface)" ]; then
           log "found stale $interface interface while marked down; resetting tunnel"
           bring_down
         else
           ensure_fallback_dns
         fi
-        if probe_healthy direct; then
+        if [ "$kill_switch" -eq 1 ] || probe_healthy direct; then
           captive_logged=0
           bring_up || log "failed to bring $interface up; will retry"
         else
@@ -400,6 +469,8 @@ in
 {
   options.services.wifiWireguard = profileSettings.options // {
     enable = mkEnableOption "a Wi-Fi aware WireGuard launchd daemon for macOS";
+
+    killSwitch = mkEnableOption "blocking direct outbound traffic with Darwin PF while the manager is enabled outside excluded Wi-Fi networks";
 
     interface = mkOption {
       type = types.str;
@@ -505,7 +576,8 @@ in
     environment.systemPackages = [
       pkgs.wireguard-go
       pkgs.wireguard-tools
-    ];
+    ]
+    ++ lib.optional cfg.killSwitch firewall;
 
     system.activationScripts.etc.text = mkIf cfg.manageConfigDirectory (
       lib.mkAfter ''

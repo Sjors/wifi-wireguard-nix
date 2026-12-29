@@ -47,27 +47,35 @@ def desired_routes(mapping, wg):
         if endpoint == '(none)' or endpoint.startswith('['):
             continue
         address = str(ipaddress.IPv4Address(endpoint.rsplit(':', 1)[0]))
-        route = fields(run('/sbin/route', '-n', 'get', '-inet', address).stdout)
-        device = route['interface']
-        if device.startswith('utun'):
-            raise RuntimeError('IPv4 endpoint bypass is missing')
-        interface = run('/sbin/ifconfig', '-v', device).stdout
-        if not re.search(r'\bCLAT46\b', interface):
-            continue
-        prefixes = re.findall(r'nat64 prefix\s+(\S+)\s+prefixlen\s+(\d+)', interface)
-        if not prefixes:
-            raise RuntimeError(f'CLAT active on {device} but no NAT64 prefix available')
-        physical = fields(run('/sbin/route', '-n', 'get', '-inet6',
-                              '-ifscope', device, 'default').stdout)
-        gateway = physical['gateway']
-        ipaddress.IPv6Address(gateway.split('%', 1)[0])
-        if physical['interface'] != device:
-            raise RuntimeError('physical IPv6 gateway interface mismatch')
-        for prefix, length in prefixes:
-            item = {'destination': synthesize(f'{prefix}/{length}', address),
-                    'gateway': gateway, 'interface': device}
+        for item in endpoint_routes(address):
             if item not in desired:
                 desired.append(item)
+    return desired
+
+
+def endpoint_routes(address):
+    desired = []
+    route = fields(run('/sbin/route', '-n', 'get', '-inet', address).stdout)
+    device = route['interface']
+    if device.startswith('utun'):
+        raise RuntimeError('IPv4 endpoint bypass is missing')
+    interface = run('/sbin/ifconfig', '-v', device).stdout
+    if not re.search(r'\bCLAT46\b', interface):
+        return []
+    prefixes = re.findall(r'nat64 prefix\s+(\S+)\s+prefixlen\s+(\d+)', interface)
+    if not prefixes:
+        raise RuntimeError(f'CLAT active on {device} but no NAT64 prefix available')
+    physical = fields(run('/sbin/route', '-n', 'get', '-inet6',
+                          '-ifscope', device, 'default').stdout)
+    gateway = physical['gateway']
+    ipaddress.IPv6Address(gateway.split('%', 1)[0])
+    if physical['interface'] != device:
+        raise RuntimeError('physical IPv6 gateway interface mismatch')
+    for prefix, length in prefixes:
+        item = {'destination': synthesize(f'{prefix}/{length}', address),
+                'gateway': gateway, 'interface': device}
+        if item not in desired:
+            desired.append(item)
     return desired
 
 

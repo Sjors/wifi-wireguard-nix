@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='wireguard-profiles-test-') as tmp:
 printf '%s:%s\n' "$1" "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
 ''')
     stop_mock = executable('stop', '''
-printf 'stop:%s\n' "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
+printf 'stop:%s:%s\n' "$1" "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
 [ "$TEST_STOP_FAIL" = 0 ]
 ''')
 
@@ -59,7 +59,7 @@ printf 'stop:%s\n' "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
 
     selection.write_text('wg0\n')
     assert run('select', 'wg1').returncode == 0
-    assert events.read_text().splitlines() == ['stop:wg0', 'enable:wg1', 'bootstrap:wg1', 'kickstart:wg1']
+    assert events.read_text().splitlines() == ['stop:switch:wg0', 'enable:wg1', 'bootstrap:wg1', 'kickstart:wg1']
     assert selection.read_text() == 'wg1\n'
     assert selection.stat().st_mode & 0o777 == 0o600
     assert 'interface=wg1\nprofile=wg1\n' in status.read_text()
@@ -77,7 +77,7 @@ printf 'stop:%s\n' "$(cat "$TEST_SELECTION")" >> "$TEST_EVENTS"
     print('PASS: unknown profiles and missing configs leave the current tunnel untouched')
 
     assert run('select', 'wg0', fail=True).returncode == 1
-    assert events.read_text() == 'stop:wg1\n' and selection.read_text() == 'wg1\n'
+    assert events.read_text() == 'stop:switch:wg1\n' and selection.read_text() == 'wg1\n'
     assert not lock.exists()
     print('PASS: failed teardown prevents selection changes and connection startup')
 
