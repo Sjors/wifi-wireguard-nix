@@ -104,6 +104,9 @@ esac
         script = script.replace('/bin/launchctl', launchctl).replace('/usr/sbin/networksetup', networksetup)
         script = script.replace('/var/run/wireguard/$interface.name', str(root / 'absent.name'))
         script = script.replace('clat_routes cleanup', ': # CLAT tested separately')
+        script = script.replace('/var/run/wireguard/$mapped.sock', str(root / 'mock.sock'))
+        script = script.replace('/sbin/ifconfig -l', "printf 'lo0 en0'")
+        script = re.sub(r'/nix/store/[^ ]+/bin/wg-quick down', 'false', script)
         runner.write_text(script)
         for late_writer in (False, True):
             stale = {'Wi-Fi': ['192.0.2.53'], 'iPhone USB': ['2001:db8::53'], 'Custom': ['198.51.100.53']}
@@ -128,6 +131,17 @@ esac
         subprocess.run([bash, str(runner)], env=dict(env, TEST_DAEMON_PID=''), timeout=5, check=True)
         assert json.loads(dns.read_text())['Custom'] == ['198.51.100.53']
         print('PASS: repeated disable is harmless')
+
+        mapping = root / 'absent.name'
+        mapping.write_text('utun8\n')
+        sock = root / 'mock.sock'
+        sock.touch()
+        assert subprocess.run([bash, str(runner)], env=dict(env, TEST_DAEMON_PID=''), timeout=5).returncode
+        assert mapping.exists()
+        sock.unlink()
+        subprocess.run([bash, str(runner)], env=dict(env, TEST_DAEMON_PID=''), timeout=5, check=True)
+        assert not mapping.exists() and 'reason=disabled' in status.read_text()
+        print('PASS: an orphaned mapping no longer blocks cleanup or profile changes')
 
         dns.write_text(json.dumps(stale))
         result = subprocess.run([bash, str(runner)], env=dict(env, TEST_DAEMON_PID='', TEST_DNS_FAIL='1'),

@@ -1,8 +1,9 @@
 { pkgs }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.dnspython ]);
-  source = pkgs.runCommand "wifi-wireguard-firewall" { } ''
+  source = pkgs.runCommandCC "wifi-wireguard-firewall" { } ''
     mkdir "$out"
+    $CC -fobjc-arc -framework Foundation -framework SystemConfiguration ${./resolver.m} -o "$out/resolver"
     cp ${./portal.py} "$out/portal.py"
     cp ${./firewall.py} "$out/firewall.py"
     cp ${./clat_routes.py} "$out/clat_routes.py"

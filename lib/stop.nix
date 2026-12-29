@@ -68,6 +68,7 @@ pkgs.writeShellScript "wireguard-stop-${interface}" ''
     fi
   ''}
 
+  prune_stale_mapping
   if [ -f "/var/run/wireguard/$interface.name" ]; then
     log_command 'wg-quick down' ${pkgs.wireguard-tools}/bin/wg-quick down "$config_path"
     if [ -f "/var/run/wireguard/$interface.name" ]; then

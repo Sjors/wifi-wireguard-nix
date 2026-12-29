@@ -90,6 +90,9 @@
           plugin =
             pkgs.writeText "wireguard-test-plugin.sh"
               home.config.home.file.${home.config.programs.wifiWireguardStatus.pluginPath}.text;
+          resolverTest = pkgs.runCommandCC "wireguard-resolver-test" { } ''
+            $CC -fobjc-arc -framework Foundation -framework SystemConfiguration -DTEST_RESOLVER ${../lib/resolver.m} -o "$out"
+          '';
           testSource = pkgs.runCommand "wireguard-regression-sources" { } ''
             mkdir -p "$out/tests" "$out/lib"
             cp ${./test_clat_routes.py} "$out/tests/test_clat_routes.py"
@@ -117,6 +120,7 @@
               deadnix --fail .
               actionlint .github/workflows/ci.yml
               python3 ${testSource}/tests/test_clat_routes.py
+              ${resolverTest}
               python3 ${testSource}/tests/test_firewall.py ${protectedDaemon} ${plugin}
               python3 ${testSource}/tests/test_shutdown.py ${daemon} ${stop}
               python3 ${testSource}/tests/test_status.py ${plugin} ${daemon}

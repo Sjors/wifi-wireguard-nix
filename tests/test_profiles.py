@@ -120,6 +120,7 @@ log() { :; }
 check_loop_gap() { :; }
 wifi_profile_id() { printf '%s\\n' "$TEST_WIFI_PROFILE"; }
 write_status() { printf 'STATUS:%s:%s\\n' "$1" "$2"; }
+prune_stale_mapping() { :; }
 actual_wireguard_interface() { :; }
 ensure_fallback_dns() { :; }
 probe_healthy() { echo PROBE; }

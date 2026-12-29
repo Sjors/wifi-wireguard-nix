@@ -62,6 +62,7 @@ let
     failure_threshold=${toString cfg.failureThreshold}
     kill_switch=${if cfg.killSwitch then "1" else "0"}
     up=0
+    probe_dns_failure=0
     failures=0
     captive_logged=0
     last_check_at=0
@@ -84,7 +85,11 @@ let
 
     firewall() {
       if [ "$kill_switch" -eq 1 ]; then
-        ${firewall}/bin/wifi-wireguard-firewall "$1" --mapping "/var/run/wireguard/$interface.name"
+        if [ "$1" = sync ]; then
+          wireguard_dns_servers | ${firewall}/bin/wifi-wireguard-firewall sync --mapping "/var/run/wireguard/$interface.name"
+        else
+          ${firewall}/bin/wifi-wireguard-firewall "$1"
+        fi
       fi
     }
 
@@ -197,11 +202,14 @@ let
 
     probe_healthy() {
       local context="$1" probe_dir output metrics rc=0 matched=no
+      shift
+      probe_dns_failure=0
       probe_dir="$(${pkgs.coreutils}/bin/mktemp -d)" || {
         log "$context probe: could not create diagnostic temporary directory"
         return 1
       }
       metrics="$(${pkgs.curl}/bin/curl \
+        "$@" \
         --silent \
         --show-error \
         --location \
@@ -216,6 +224,9 @@ let
       # Preserve the existing health decision (expected response text), while
       # recording transport errors separately. Never log captive-portal bodies.
       if [ "$matched" = no ]; then
+        if [ "$rc" = 6 ] || { [ "$rc" = 28 ] && [[ "$metrics" = *"remote= "* ]]; }; then
+          probe_dns_failure=1
+        fi
         log "$context probe failed: curl_exit=$rc expected_text=$matched $metrics"
         if [ -s "$probe_dir/error" ]; then
           log_lines "$context curl" < "$probe_dir/error"
@@ -226,6 +237,33 @@ let
       fi
       ${pkgs.coreutils}/bin/rm -rf "$probe_dir"
       [ "$matched" = yes ]
+    }
+
+    probe_with_tunnel_dns() {
+      local actual host port server family answer address
+      [ "$kill_switch" = 1 ] && [ "$probe_dns_failure" = 1 ] || return 1
+      actual="$(actual_wireguard_interface)"
+      [[ "$actual" =~ ^utun[0-9]+$ ]] || return 1
+      [[ "$probe_url" =~ ^(https?)://([a-zA-Z0-9.-]+)(:([0-9]+))?(/|$) ]] || return 1
+      host="''${BASH_REMATCH[2]}"
+      port="''${BASH_REMATCH[4]:-}"
+      if [ -z "$port" ]; then
+        if [ "''${BASH_REMATCH[1]}" = https ]; then port=443; else port=80; fi
+      fi
+      while read -r server; do
+        [ -n "$server" ] || continue
+        case "$server" in *:*) family=-inet6 ;; *) family=-inet ;; esac
+        if ! /sbin/route -n get "$family" "$server" 2>/dev/null | ${pkgs.gawk}/bin/awk -v dev="$actual" '
+          $1 == "interface:" && $2 == dev { found = 1 } END { exit !found }
+        '; then
+          continue
+        fi
+        answer="$(/usr/bin/dig +short +tries=1 +time=2 "@$server" "$host." A 2>/dev/null)" || continue
+        address="$(printf '%s\n' "$answer" | ${pkgs.gawk}/bin/awk '/^[0-9]+(\.[0-9]+){3}$/ { print; exit }')"
+        [ -n "$address" ] || continue
+        probe_healthy tunnel-dns --noproxy '*' --resolve "$host:$port:$address" && return 0
+      done < <(wireguard_dns_servers)
+      return 1
     }
 
     primary_network_service() {
@@ -418,6 +456,10 @@ let
         elif probe_healthy tunnel; then
           failures=0
           write_status up connected "$profile_id"
+        elif probe_with_tunnel_dns; then
+          failures=0
+          log "native resolution failed but tunnel DNS and HTTP work; keeping tunnel up"
+          write_status up dns_failed "$profile_id"
         else
           failures=$((failures + 1))
           log "tunnel probe failures=$failures/$failure_threshold"
@@ -443,6 +485,7 @@ let
           pause_loop
           continue
         fi
+        prune_stale_mapping
         if [ -n "$(actual_wireguard_interface)" ]; then
           log "found stale $interface interface while marked down; resetting tunnel"
           bring_down

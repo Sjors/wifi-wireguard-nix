@@ -339,7 +339,7 @@ in
             up:connected)
               header="| image=$(build_icon_pair '#111827' '#f9fafb')"
               ;;
-            up:degraded)
+            up:degraded|up:dns_failed)
               header="| image=$(build_icon_pair '#d97706' '#f59e0b')"
               ;;
             up:manual|up:manual_excluded_ssid)
@@ -364,6 +364,8 @@ in
           ${lib.optionalString cfg.killSwitch ''
             if [ "$reason" = captive ]; then
               printf '%s\n' 'Possible captive portal detected'
+            elif [ "$reason" = dns_failed ]; then
+              printf '%s\n' 'Tunnel works, but macOS DNS failed'
             fi
           ''}
           printf 'Last handshake: %s\n' "$handshake_label"
@@ -391,6 +393,8 @@ in
                   prefix="✓ "
                 fi
                 printf '%sAllow captive portal | bash="%s" terminal=true refresh=true\n' "$prefix" "${portalControl}"
+              elif [ "$launchd_disabled" -eq 0 ]; then
+                printf '%s\n' 'Captive portal unavailable | color=gray'
               fi
             ''}
             if [ "$launchd_disabled" -eq 0 ]; then

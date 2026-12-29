@@ -91,7 +91,10 @@ def rules(actual=None, listen=None, peers=(), probe=None):
         family = 'inet6' if address.version == 6 else 'inet'
         allowed.append(f'{family} proto udp from any port {listen} to {address} port {remote}')
     skip = f' on ! {actual}' if actual else ''
+    # Fail blocked TCP connects promptly, so a resolver can try its next
+    # candidate instead of waiting for a silent packet drop to time out.
     return ''.join(f'pass out {match} no state tag {TAG}\n' for match in allowed) + (
+        f'block return-rst out quick{skip} proto tcp all ! tagged {TAG}\n'
         f'block drop out quick{skip} all ! tagged {TAG}\n')
 
 
@@ -347,6 +350,16 @@ def main():
             open_window()
             return 0
         with locked():
+            if args.action in ('sync', 'release'):
+                action = 'sync' if args.action == 'sync' else 'restore'
+                try:
+                    output = command(str(Path(__file__).with_name('resolver')), action,
+                                     stdin=sys.stdin.read() if action == 'sync' else '')
+                    if output:
+                        print(output.strip())
+                except (RuntimeError, OSError) as error:
+                    # A resolver error must not prevent PF refresh or release.
+                    print(f'DNS {action} failed: {error}', file=sys.stderr)
             if args.action == 'close':
                 close_window()
             elif args.action == 'release':

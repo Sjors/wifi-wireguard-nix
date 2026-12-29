@@ -180,6 +180,17 @@ remain subject to subsequent PF policies. Installing protection removes PF
 states for local off-tunnel addresses in both directions. Existing connections
 on those addresses can break. No global rules or state tables are flushed.
 
+Some networks advertise encrypted resolvers separately from ordinary DNS
+addresses. While the kill switch is active, the supervisor temporarily
+moves `EncryptedServers` aside in the dynamic DNS state of physical services
+configured with the tunnel's DNS. It restores the field on Disconnect or
+exclusion unless macOS replaced the lease. Blocked TCP connections get an
+immediate reset. When a system lookup fails, the supervisor retries the
+HTTP probe with an A record from a configured DNS server routed through
+the managed tunnel. If this succeeds, the menu shows `dns_failed` and the
+tunnel stays up. This fallback only diagnoses the health check. Applications
+still depend on macOS resolution.
+
 When setup or tunnel health fails, a bounded helper queries the default
 resolver for `captive.apple.com` and checks Apple's HTTP hotspot page.
 It can also resolve the first redirect host. Each direct exception is scoped

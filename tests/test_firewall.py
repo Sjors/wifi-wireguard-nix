@@ -178,6 +178,7 @@ network_diagnostics() { :; }
 wifi_profile_id() {
   if [ "$iteration" = 5 ]; then echo example-default-wifi-profile-id; else echo other; fi
 }
+prune_stale_mapping() { :; }
 actual_wireguard_interface() { :; }
 ensure_fallback_dns() { :; }
 clat_routes() { :; }
@@ -205,6 +206,42 @@ while true; do
             'pf:release', 'down:excluded_ssid',
         ])
 
+    def test_native_dns_timeout(self):
+        daemon = Path(sys.argv[1]).read_text()
+        bash = daemon.splitlines()[0][2:]
+        prefix = daemon.split('# nix-darwin may bootstrap', 1)[0]
+        prefix = re.sub(r'^selection_file=.*$', 'selection_file=/dev/null', prefix, flags=re.M)
+        prefix = re.sub(r'/nix/store/[^ ]+/bin/curl', 'mock_curl', prefix)
+        prefix = prefix.replace('/usr/bin/dig', 'mock_dig').replace('/sbin/route', 'mock_route')
+        loop = daemon.split('\nwhile true; do', 1)[1]
+        script = prefix + """
+up=1
+failures=1
+log() { echo "$*"; }
+actual_wireguard_interface() { echo utun4; }
+wireguard_dns_servers() { echo 192.0.2.53; }
+mock_route() { echo 'interface: utun4'; }
+mock_dig() { echo 198.51.100.15; }
+mock_curl() {
+  if [[ "$*" != *"--resolve captive.apple.com:80:198.51.100.15"* ]]; then
+    echo 'http=000 remote= local= dns=0'
+    return 28
+  fi
+  while [ "$1" != --output ]; do shift; done
+  echo Success > "$2"
+}
+firewall() { [ "$1" = sync ]; }
+network_diagnostics() { :; }
+bring_down() { exit 91; }
+clat_routes() { :; }
+wifi_profile_id() { echo other; }
+write_status() { echo "$1:$2:$failures"; }
+pause_loop() { exit 0; }
+while true; do
+""" + loop
+        result = subprocess.run([bash], input=script, text=True, capture_output=True, check=True, timeout=5)
+        self.assertIn('up:dns_failed:0', result.stdout, result.stdout)
+
     def test_switch_and_disconnect(self):
         def read(source, suffix):
             return Path(re.search(r'/nix/store/[^\s"\x27]+-' + suffix, source)[0]).read_text()
@@ -220,6 +257,7 @@ while true; do
 set -eu
 launchd_label=example
 log() { :; }
+prune_stale_mapping() { :; }
 mock_firewall() { echo "pf:$1"; }
 mock_launchctl() { if [ "$1" = disable ]; then echo disable; fi; }
 ''' + body

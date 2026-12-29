@@ -27,6 +27,22 @@
     return 0
   }
 
+  prune_stale_mapping() {
+    local mapping="/var/run/wireguard/$interface.name" mapped devices
+    [ -f "$mapping" ] || return 0
+    mapped="$(cat "$mapping")" || return 0
+    [[ "$mapped" =~ ^utun[0-9]+$ ]] || return 0
+    [ ! -e "/var/run/wireguard/$mapped.sock" ] || return 0
+    devices="$(/sbin/ifconfig -l)" || return 0
+    case " $devices " in
+      "  "|*" $mapped "*) return 0 ;;
+    esac
+    # launchd may have killed wireguard-go before wg-quick removed the
+    # logical name. Only discard a mapping with no socket and no interface.
+    log "removing stale $interface mapping for $mapped"
+    /bin/rm -f "$mapping"
+  }
+
   clat_routes() {
     log_command 'CLAT routes' ${pkgs.python3}/bin/python3 ${./clat_routes.py} "$1" \
       --state "/var/run/wireguard-$interface.clat-routes.json" \

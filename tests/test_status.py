@@ -34,6 +34,9 @@ exit 0
     source = source.replace('/var/run/wireguard-$manager_interface.launchd-disabled-before-activation', str(marker))
     source = re.sub(r'^\s*launchd_label=.*$', 'launchd_label=local.wireguard.wg0', source, flags=re.M)
     source = source.replace('/sbin/ifconfig', ifconfig).replace('/bin/launchctl', launchctl)
+    source = source.replace('/var/run/wifi-wireguard-portal.json', str(root / 'portal.json'))
+    source = source.replace('/var/run/wifi-wireguard-portal.open', str(root / 'portal.open'))
+    source = source.replace('/var/run/wifi-wireguard-pf.json', str(root / 'firewall.json'))
     # No query to any other live WireGuard interface is permitted.
     assert 'wg show' not in source
     for name, state, reason, mapped, present, disabled, rebuilding, expected in [
@@ -44,6 +47,7 @@ exit 0
         ('lost interface invalidates connected status', 'up', 'connected', True, False, False, False, ('down', 'stopped')),
         ('missing mapping invalidates connected status', 'up', 'connected', False, True, False, False, ('down', 'stopped')),
         ('connected status remains connected', 'up', 'connected', True, True, False, False, ('up', 'connected')),
+        ('DNS failure keeps the tunnel', 'up', 'dns_failed', True, True, False, False, ('up', 'dns_failed')),
         ('degraded status remains degraded', 'up', 'degraded', True, True, False, False, ('up', 'degraded')),
     ]:
         actual = 'utun4' if mapped else ''
@@ -58,6 +62,9 @@ exit 0
                                 env=dict(os.environ, TEST_DISABLED=str(int(disabled)),
                                          TEST_INTERFACE_UP=str(int(present))))
         assert f'State: {expected[0]}\nReason: {expected[1]}\n' in result.stdout, result.stdout
+        if reason == 'dns_failed':
+            assert 'Tunnel works, but macOS DNS failed' in result.stdout
+            assert 'Captive portal unavailable' in result.stdout
         if rebuilding:
             assert 'Rebuild in progress' in result.stdout
             assert 'param1=select' not in result.stdout

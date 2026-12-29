@@ -154,6 +154,7 @@ check_loop_gap
         result = run("""
 iteration=0
 TEST_PROBE_OK=0
+prune_stale_mapping() { :; }
 actual_wireguard_interface() { :; }
 ensure_fallback_dns() { :; }
 write_status() { echo "STATUS:$1:$2"; }
