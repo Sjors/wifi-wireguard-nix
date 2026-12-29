@@ -37,7 +37,7 @@ existing configuration.
 
 ```nix
 {
-  inputs.wifi-wireguard-nix.url = "github:Sjors/wifi-wireguard-nix";
+  inputs.wifi-wireguard-nix.url = "git+https://git.sprovoost.nl/npub1v25jqj332n630klwtqeqxgyrjl4alw4phmluhu2x6lcxzwy9m03suqexw3/wifi-wireguard-nix.git";
 
   outputs = { nix-darwin, wifi-wireguard-nix, ... }: {
     darwinConfigurations.my-mac = nix-darwin.lib.darwinSystem {
@@ -449,7 +449,7 @@ Run all checks from this repository's root on macOS with Nix flakes enabled:
 nix run ./tests --no-update-lock-file
 ```
 
-This runs `deadnix`, `actionlint`, and six regression suites covering PF rules,
+This runs `deadnix` and six regression suites covering PF rules,
 portal isolation, tunnel retries, CLAT
 route ownership and refresh, shutdown and DNS cleanup, SwiftBar status and
 disabled startup, diagnostic filtering and transitions, and profile switching.
@@ -459,15 +459,12 @@ Networking commands are mocked: the
 checks need no root access, never activate a Darwin configuration, and never
 create a real tunnel. They do not test live VPN connectivity.
 
-GitHub Actions runs the same command on a native ARM64 macOS runner for
-pushes and pull requests. The test flake also supports local Intel macOS
-runs.
+The test flake supports ARM64 and Intel macOS. There is no hosted CI: run
+the checks locally before pushing.
 
 The separate test flake pins nixpkgs, nix-darwin, and Home Manager in
-`tests/flake.lock`; the public module flake remains dependency-free. CI
-caches the Nix store by OS, architecture, dependency lock, and source
-hashes, with fallback keys for reusing dependencies after source changes.
-Tests run even on a cache hit. Update the test dependencies explicitly with:
+`tests/flake.lock`; the public module flake remains dependency-free.
+Update the test dependencies explicitly with:
 
 ```sh
 nix flake update --flake ./tests

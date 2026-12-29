@@ -113,12 +113,10 @@
             runtimeInputs = [
               (pkgs.python3.withPackages (ps: [ ps.dnspython ]))
               pkgs.deadnix
-              pkgs.actionlint
             ];
             text = ''
               export PYTHONDONTWRITEBYTECODE=1
               deadnix --fail .
-              actionlint .github/workflows/ci.yml
               python3 ${testSource}/tests/test_clat_routes.py
               ${resolverTest}
               python3 ${testSource}/tests/test_firewall.py ${protectedDaemon} ${plugin}
