@@ -181,15 +181,31 @@ states for local off-tunnel addresses in both directions. Existing connections
 on those addresses can break. No global rules or state tables are flushed.
 
 Some networks advertise encrypted resolvers separately from ordinary DNS
-addresses. While the kill switch is active, the supervisor temporarily
-moves `EncryptedServers` aside in the dynamic DNS state of physical services
-configured with the tunnel's DNS. It restores the field on Disconnect or
-exclusion unless macOS replaced the lease. Blocked TCP connections get an
-immediate reset. When a system lookup fails, the supervisor retries the
-HTTP probe with an A record from a configured DNS server routed through
-the managed tunnel. If this succeeds, the menu shows `dns_failed` and the
-tunnel stays up. This fallback only diagnoses the health check. Applications
-still depend on macOS resolution.
+addresses, for example through DHCP. macOS then sends every system lookup to
+them, even after wg-quick replaced the DNS addresses of the network service.
+Behind the kill switch those lookups time out. Without it they bypass the
+tunnel. While the kill switch is active, the supervisor moves
+`EncryptedServers` aside in the dynamic DNS state of physical services. macOS
+applies that only with the next DNS change of the service, so the supervisor
+does it before wg-quick sets the tunnel's DNS. It restores the field on
+Disconnect or exclusion unless macOS replaced the lease.
+
+Blocked TCP connections get an immediate reset. When a system lookup fails,
+the supervisor retries the HTTP probe with an A record from a configured DNS
+server routed through the managed tunnel. If this succeeds, it reconnects
+once behind the block to make macOS apply the tunnel's DNS again, for example
+after a new lease. If lookups still fail, the menu shows `dns_failed` and the
+tunnel stays up. Applications still depend on macOS resolution. To see which
+resolver macOS assigned to recent lookups, run
+
+```sh
+log show --last 2m --info --predicate \
+  'process == "mDNSResponder" AND eventMessage CONTAINS "DNS service"'
+```
+
+Each `Question assigned DNS service` line names an entry of the preceding
+`DNS service` list. A `DoH` or `DoT` entry with `scope: uuid` is a resolver
+advertised by the network.
 
 When setup or tunnel health fails, a bounded helper queries the default
 resolver for `captive.apple.com` and checks Apple's HTTP hotspot page.

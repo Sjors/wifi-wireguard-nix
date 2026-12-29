@@ -63,6 +63,7 @@ let
     kill_switch=${if cfg.killSwitch then "1" else "0"}
     up=0
     probe_dns_failure=0
+    dns_reconnected=0
     failures=0
     captive_logged=0
     last_check_at=0
@@ -86,7 +87,7 @@ let
     firewall() {
       if [ "$kill_switch" -eq 1 ]; then
         if [ "$1" = sync ]; then
-          wireguard_dns_servers | ${firewall}/bin/wifi-wireguard-firewall sync --mapping "/var/run/wireguard/$interface.name"
+          ${firewall}/bin/wifi-wireguard-firewall sync --mapping "/var/run/wireguard/$interface.name"
         else
           ${firewall}/bin/wifi-wireguard-firewall "$1"
         fi
@@ -455,11 +456,23 @@ let
           if bring_down; then check_portal; fi
         elif probe_healthy tunnel; then
           failures=0
+          dns_reconnected=0
           write_status up connected "$profile_id"
         elif probe_with_tunnel_dns; then
           failures=0
-          log "native resolution failed but tunnel DNS and HTTP work; keeping tunnel up"
-          write_status up dns_failed "$profile_id"
+          if [ "$dns_reconnected" -eq 0 ]; then
+            # macOS may still hold resolvers from a lease that arrived after
+            # setup. It drops them once wg-quick applies the tunnel's DNS again.
+            dns_reconnected=1
+            log "native resolution failed but tunnel DNS and HTTP work; reconnecting once to reapply DNS"
+            write_status down retrying "$profile_id"
+            if bring_down; then
+              continue
+            fi
+          else
+            log "native resolution failed but tunnel DNS and HTTP work; keeping tunnel up"
+            write_status up dns_failed "$profile_id"
+          fi
         else
           failures=$((failures + 1))
           log "tunnel probe failures=$failures/$failure_threshold"

@@ -346,6 +346,16 @@ def open_window():
                 close_window()
 
 
+def encrypted_dns(action):
+    try:
+        output = command(str(Path(__file__).with_name('resolver')), action)
+        if output:
+            print(output.strip())
+    except (RuntimeError, OSError) as error:
+        # A resolver error must not prevent PF refresh or release.
+        print(f'DNS {action} failed: {error}', file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('hold', 'sync', 'release', 'portal', 'open', 'close'))
@@ -359,25 +369,19 @@ def main():
             open_window()
             return 0
         with locked():
-            if args.action in ('sync', 'release'):
-                action = 'sync' if args.action == 'sync' else 'restore'
-                try:
-                    output = command(str(Path(__file__).with_name('resolver')), action,
-                                     stdin=sys.stdin.read() if action == 'sync' else '')
-                    if output:
-                        print(output.strip())
-                except (RuntimeError, OSError) as error:
-                    # A resolver error must not prevent PF refresh or release.
-                    print(f'DNS {action} failed: {error}', file=sys.stderr)
             if args.action == 'close':
                 close_window()
             elif args.action == 'release':
+                encrypted_dns('restore')
                 release(STATE)
             elif args.action == 'portal':
                 print(detect_portal(STATE))
             else:
                 tunnel = transport(args.mapping, args.wg) if args.action == 'sync' else ()
                 apply(STATE, tunnel)
+                # Hold precedes wg-quick, whose DNS change makes macOS drop
+                # the suspended resolvers. Sync covers a later lease.
+                encrypted_dns('sync')
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         print(f'WireGuard firewall {args.action}: {error}', file=sys.stderr)
         return 1

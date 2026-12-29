@@ -237,7 +237,6 @@ while true; do
 up=1
 failures=1
 log() { echo "$*"; }
-actual_wireguard_interface() { echo utun4; }
 wireguard_dns_servers() { echo 192.0.2.53; }
 mock_route() { echo 'interface: utun4'; }
 mock_dig() { echo 198.51.100.15; }
@@ -249,17 +248,32 @@ mock_curl() {
   while [ "$1" != --output ]; do shift; done
   echo Success > "$2"
 }
-firewall() { [ "$1" = sync ]; }
+firewall() { echo "pf:$1"; }
 network_diagnostics() { :; }
-bring_down() { exit 91; }
+actual_wireguard_interface() { if [ "$up" = 1 ]; then echo utun4; fi; }
+ensure_fallback_dns() { :; }
+prune_stale_mapping() { :; }
+bring_down() { echo wg-quick down; up=0; }
+bring_up() { echo wg-quick up; up=1; }
 clat_routes() { :; }
 wifi_profile_id() { echo other; }
 write_status() { echo "$1:$2:$failures"; }
-pause_loop() { exit 0; }
+checks=0
+pause_loop() {
+  checks=$((checks + 1))
+  if [ "$checks" -ge 3 ]; then exit 0; fi
+}
 while true; do
 """ + loop
         result = subprocess.run([bash], input=script, text=True, capture_output=True, check=True, timeout=5)
-        self.assertIn('up:dns_failed:0', result.stdout, result.stdout)
+        events = [line for line in result.stdout.splitlines()
+                  if re.match(r'(pf|wg-quick|up|down)[: ]', line)]
+        # Reapply DNS once by reconnecting behind the block, then keep the tunnel.
+        self.assertEqual(events, [
+            'pf:sync', 'down:retrying:0', 'wg-quick down', 'pf:hold', 'wg-quick up',
+            'pf:sync', 'up:dns_failed:0',
+            'pf:sync', 'up:dns_failed:0',
+        ], result.stdout)
 
     def test_switch_and_disconnect(self):
         def read(source, suffix):

@@ -1,6 +1,10 @@
 // DHCP can supply encrypted resolvers separately from the DNS addresses
-// wg-quick overrides. Only edit transient physical-service state. Keep the
-// displaced value on that very dictionary so a new lease supersedes it.
+// wg-quick overrides. macOS prefers them over those addresses for every
+// lookup. Only edit transient physical-service state. Keep the displaced
+// value on that very dictionary so a new lease supersedes it.
+//
+// configd rereads this field only when another DNS setting of the service
+// changes. Suspend it before wg-quick applies the tunnel's DNS.
 #import <Foundation/Foundation.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 
@@ -47,12 +51,6 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc != 2 || (strcmp(argv[1], "sync") && strcmp(argv[1], "restore"))) return 64;
         BOOL sync = !strcmp(argv[1], "sync");
-        NSSet *servers = nil;
-        if (sync) {
-            NSData *data = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
-            NSString *addresses = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-            servers = [NSSet setWithArray:[addresses componentsSeparatedByString:@"\n"]];
-        }
         SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("wifi-wireguard"), NULL, NULL);
         if (!store) return 1;
         NSArray *keys = CFBridgingRelease(SCDynamicStoreCopyKeyList(
@@ -63,9 +61,7 @@ int main(int argc, const char **argv) {
             if (!dns[advertised] && !dns[saved]) continue;
             NSString *service = key.stringByDeletingLastPathComponent;
             BOOL protect = NO;
-            NSString *setupKey = [@"Setup:" stringByAppendingString:[key substringFromIndex:6]];
-            NSArray *configured = readState(store, setupKey)[@"ServerAddresses"];
-            if (sync && configured && [servers intersectsSet:[NSSet setWithArray:configured]]) {
+            if (sync) {
                 for (NSString *family in @[@"/IPv4", @"/IPv6"]) {
                     NSDictionary *ip = readState(store, [service stringByAppendingString:family]);
                     if ([ip[@"InterfaceName"] hasPrefix:@"en"]) protect = YES;
